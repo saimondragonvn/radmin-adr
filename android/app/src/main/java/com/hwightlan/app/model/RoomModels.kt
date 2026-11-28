@@ -44,6 +44,7 @@ data class PeerInfo(
     val localIp: String = "",
     val localUdpPort: Int = 0,
     val pingMs: Int? = null,
+    val jitterMs: Int? = null,
     val transportMode: TransportMode = TransportMode.CONNECTING,
     val isSelf: Boolean = false
 )
@@ -79,6 +80,7 @@ data class VpnUiState(
     val lanWorld: LanWorldInfo? = null,
     val manualLanPort: String = "",
     val errorMessage: String? = null,
+    val gamingTurboEnabled: Boolean = true,
     val txPackets: Long = 0,
     val rxPackets: Long = 0,
     val logs: List<LogEntry> = emptyList()

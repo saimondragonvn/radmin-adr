@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
                     RoomScreen(
                         uiState = uiState,
                         onDisconnect = { sendDisconnectCommand() },
-                        onBroadcastLanPort = { port -> sendAnnounceLanPort(port) }
+                        onBroadcastLanPort = { port -> sendAnnounceLanPort(port) },
+                        onToggleGamingTurbo = { enabled -> sendToggleTurbo(enabled) }
                     )
                 } else {
                     HomeScreen(
@@ -172,6 +173,14 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, HwightVpnService::class.java).apply {
             action = HwightVpnService.ACTION_ANNOUNCE_LAN
             putExtra(HwightVpnService.EXTRA_LAN_PORT, port)
+        }
+        startService(intent)
+    }
+
+    private fun sendToggleTurbo(enabled: Boolean) {
+        val intent = Intent(this, HwightVpnService::class.java).apply {
+            action = HwightVpnService.ACTION_TOGGLE_TURBO
+            putExtra(HwightVpnService.EXTRA_TURBO_ENABLED, enabled)
         }
         startService(intent)
     }

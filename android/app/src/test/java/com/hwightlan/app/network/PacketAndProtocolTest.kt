@@ -112,6 +112,14 @@ class PacketAndProtocolTest {
         val tampered = decoded.payload.copyOf()
         tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0x01).toByte()
         assertNull(cryptoB.decrypt(tampered))
+
+        // Verify Zero-Allocation encryptInto / decryptInto hot-path at header offset 12
+        val wireScratch = ByteArray(256)
+        val plainScratch = ByteArray(256)
+        val encLen = cryptoA.encryptInto(secretPacket, 0, secretPacket.size, wireScratch, WireProtocol.HEADER_SIZE)
+        val decLen = cryptoB.decryptInto(wireScratch, WireProtocol.HEADER_SIZE, encLen, plainScratch, 0)
+        assertEquals(secretPacket.size, decLen)
+        assertArrayEquals(secretPacket, plainScratch.copyOf(decLen))
     }
 
     @Test

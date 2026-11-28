@@ -2,6 +2,22 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.3] — 2026-11-28 21:53:49
+- **Release**: `v1.4.3 — Toi-uu-do-tre-sau-zero-alloc (2026-11-28)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.4.2`)
+- **Summary**: Toi uu do tre sau: Zero-Alloc AES-GCM, Anti-Bufferbloat 64KB, tach Binder IPC khoi UDP-RT, nhip chong ngu Wi-Fi 150ms (80 B/s) va Dua da duong IPv6/IPv4
+- **Diff Stat**: `9 files changed, 477 insertions(+), 135 deletions(-)`
+- **Key Files**:
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/MainActivity.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/model/RoomModels.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/RoomCrypto.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/TunnelEngine.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/WireProtocol.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/service/HwightVpnService.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/ui/screens/RoomScreen.kt` (modified)
+- ~ `android/app/src/test/java/com/hwightlan/app/network/PacketAndProtocolTest.kt` (modified)
+
 ## [v1.4.2] — 2026-11-28 21:45:41
 - **Release**: `v1.4.2 — Toi-uu-chong-nhay-ping-300-500ms (2026-11-28)`
 - **Level / Type**: `PATCH` / `perf` (from `v1.4.1`)

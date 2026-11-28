@@ -99,6 +99,13 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
                 return START_STICKY
             }
 
+            ACTION_TOGGLE_TURBO -> {
+                val enabled = intent.getBooleanExtra(EXTRA_TURBO_ENABLED, true)
+                tunnelEngine?.setGamingTurboEnabled(enabled)
+                VpnSessionRepository.update { it.copy(gamingTurboEnabled = enabled) }
+                return START_STICKY
+            }
+
             ACTION_CONNECT -> {
                 // Enter Foreground immediately to comply with Android 8-15 5s FGS rule
                 startForegroundCompat(buildNotification("Đang kết nối...", "Đang thiết lập phòng LAN ảo", null))
@@ -681,6 +688,9 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         const val ACTION_CONNECT = "com.hwightlan.app.ACTION_CONNECT"
         const val ACTION_DISCONNECT = "com.hwightlan.app.ACTION_DISCONNECT"
         const val ACTION_ANNOUNCE_LAN = "com.hwightlan.app.ACTION_ANNOUNCE_LAN"
+        const val ACTION_TOGGLE_TURBO = "com.hwightlan.app.ACTION_TOGGLE_TURBO"
+
+        const val EXTRA_TURBO_ENABLED = "extra_turbo_enabled"
 
         const val EXTRA_IS_HOST = "extra_is_host"
         const val EXTRA_SERVER_URL = "extra_server_url"

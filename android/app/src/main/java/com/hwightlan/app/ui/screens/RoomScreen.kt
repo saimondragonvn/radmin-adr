@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
@@ -65,7 +66,8 @@ import com.hwightlan.app.ui.theme.HwightColors
 fun RoomScreen(
     uiState: VpnUiState,
     onDisconnect: () -> Unit,
-    onBroadcastLanPort: (port: Int) -> Unit
+    onBroadcastLanPort: (port: Int) -> Unit,
+    onToggleGamingTurbo: (enabled: Boolean) -> Unit
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -190,6 +192,48 @@ fun RoomScreen(
                             color = HwightColors.TextSecondary
                         )
                     }
+                }
+
+                // Gaming Turbo Anti-Lag Control Row (Anti-Sleep 150ms + Anti-Bufferbloat 64KB)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(HwightColors.BgCanvas)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = if (uiState.gamingTurboEnabled) HwightColors.AccentEmerald else HwightColors.TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Chế độ Gaming Giảm Ping",
+                                color = HwightColors.TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Chống ngủ Wi-Fi 150ms • Anti-Bufferbloat 64KB • Zero-Alloc",
+                                color = HwightColors.TextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = uiState.gamingTurboEnabled,
+                        onCheckedChange = onToggleGamingTurbo,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color(0xFF041C14),
+                            checkedTrackColor = HwightColors.AccentEmerald
+                        )
+                    )
                 }
             }
         }
@@ -478,8 +522,12 @@ private fun PeerRowItem(peer: PeerInfo, onCopyIp: () -> Unit) {
 
         Column(horizontalAlignment = Alignment.End) {
             if (!peer.isSelf) {
+                val pingLabel = peer.pingMs?.let { ms ->
+                    val jit = peer.jitterMs
+                    if (jit != null) "${ms} ms (±${jit})" else "${ms} ms"
+                } ?: "-- ms"
                 Text(
-                    text = peer.pingMs?.let { "${it} ms" } ?: "-- ms",
+                    text = pingLabel,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.Bold,
                     color = pingColor,

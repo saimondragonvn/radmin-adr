@@ -29,6 +29,7 @@ object WireProtocol {
     const val TYPE_LAN_BEACON: Byte = 0x09
     const val TYPE_DISCOVER: Byte = 0x0A
     const val TYPE_DISCOVER_ACK: Byte = 0x0B
+    const val TYPE_KEEPALIVE: Byte = 0x0C
 
     const val FLAG_NONE: Byte = 0x00
     const val FLAG_ENCRYPTED: Byte = 0x01
