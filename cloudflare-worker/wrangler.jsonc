@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hwightlan-server",
+  "main": "src/index.js",
+  "compatibility_date": "2026-04-01",
+  "observability": {
+    "enabled": true
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOM_HUB",
+        "class_name": "HwightRoomHub"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HwightRoomHub"]
+    }
+  ],
+  "vars": {
+    "MAX_PEERS_PER_ROOM": "16",
+    "PEER_TIMEOUT_MS": "60000"
+  }
+}

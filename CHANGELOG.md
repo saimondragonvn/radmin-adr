@@ -2,6 +2,15 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.3.0] — 2026-11-28 21:14:21
+- **Release**: `v1.3.0 — Them-cloudflare-workers-sqlite-durable-object-server (2026-11-28)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.2.0`)
+- **Summary**: Them Cloudflare Workers SQLite Durable Object server vinh vien cho HwightLAN (khong ngu dong, WebSocket Hibernation, WSS Binary Relay)
+- **Diff Stat**: `1 file changed, 3 insertions(+), 1 deletion(-)`
+- **Key Files**:
+- + `cloudflare-worker/` (added)
+- ~ `.gitignore` (modified)
+
 ## [v1.2.0] — 2026-11-28 21:00:25
 - **Release**: `v1.2.0 — Nang-cap-hwightlan-choi-khac-mang-wi (2026-11-28)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)

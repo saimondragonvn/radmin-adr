@@ -20,8 +20,10 @@ android/.cxx/
 *.hprof
 *.apk
 
-# Node.js
+# Node.js & Cloudflare Wrangler
 server/node_modules/
+cloudflare-worker/node_modules/
+cloudflare-worker/.wrangler/
 npm-debug.log*
 
 # OS

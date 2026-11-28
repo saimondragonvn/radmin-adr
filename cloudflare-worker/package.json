@@ -1,0 +1,17 @@
+{
+  "name": "hwightlan-cloudflare-worker",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --port 8787",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    "login": "wrangler login",
+    "whoami": "wrangler whoami",
+    "test": "node --test test/worker.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.14.0"
+  }
+}
