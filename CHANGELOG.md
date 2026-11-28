@@ -2,6 +2,24 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.1.0] — 2026-11-28 20:19:27
+- **Release**: `v1.1.0 — Them-tinh-nang-tu-dong-nhan-dien (2026-11-28)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.0.0`)
+- **Summary**: Them tinh nang tu dong nhan dien va tu chuyen doi Server LAN qua UDP Broadcast DISCOVER va Auto-Failover
+- **Diff Stat**: `10 files changed, 282 insertions(+), 10 deletions(-)`
+- **Key Files**:
+- + `android/app/src/main/java/com/hwightlan/app/network/ServerAutoDiscovery.kt` (added)
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/MainActivity.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/ControlPlaneClient.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/WireProtocol.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/service/HwightVpnService.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/ui/screens/HomeScreen.kt` (modified)
+- ~ `android/app/src/test/java/com/hwightlan/app/network/PacketAndProtocolTest.kt` (modified)
+- ~ `server/src/index.js` (modified)
+- ~ `server/src/protocol.js` (modified)
+- ~ `server/test/server.test.js` (modified)
+
 ## [v1.0.0] — 2026-11-28 19:59:34
 - **Release**: `v1.0.0 — Initial Release`
 - **Level / Type**: `INITIAL` / `feat` (Initial Baseline)

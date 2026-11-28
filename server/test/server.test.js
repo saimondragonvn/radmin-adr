@@ -161,6 +161,25 @@ test('HwightLAN Server: Room creation, IP allocation, password check, UDP NAT re
     const lanUpdate = await clientLanUpdatePromise;
     assert.equal(lanUpdate.lanWorld.hostIp, '10.66.0.1');
     assert.equal(lanUpdate.lanWorld.port, 54321);
+
+    // 8. Zero-Config UDP Auto-Discovery (DISCOVER -> DISCOVER_ACK)
+    const discoverAckPromise = new Promise((res) => udpClient.once('message', (buf) => res(parseWirePacket(buf))));
+    udpClient.send(
+      encodeWirePacket({
+        type: PacketType.DISCOVER,
+        roomHash: 0,
+        srcPeerId: 0,
+        dstPeerId: SERVER_PEER_ID,
+      }),
+      udpPort,
+      '127.0.0.1',
+    );
+    const discoverAck = await discoverAckPromise;
+    assert.equal(discoverAck.type, PacketType.DISCOVER_ACK);
+    const discInfo = JSON.parse(discoverAck.payload.toString('utf8'));
+    assert.equal(discInfo.service, 'HwightLAN');
+    assert.equal(discInfo.httpPort, httpPort);
+    assert.equal(discInfo.udpPort, udpPort);
   } finally {
     hostWs.close();
     clientWs.close();

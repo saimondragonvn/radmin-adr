@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -40,15 +41,19 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -58,7 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hwightlan.app.model.ConnectionState
 import com.hwightlan.app.model.VpnUiState
+import com.hwightlan.app.network.DiscoveredServer
+import com.hwightlan.app.network.ServerAutoDiscovery
 import com.hwightlan.app.ui.theme.HwightColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -69,9 +77,13 @@ fun HomeScreen(
     isBatteryOptimizedIgnored: Boolean,
     onRequestIgnoreBattery: () -> Unit,
     onDismissError: () -> Unit,
+    onAutoServerDiscovered: (serverUrl: String, udpPort: Int) -> Unit,
     onCreateRoom: (serverUrl: String, udpPort: Int, playerName: String, roomName: String, password: String) -> Unit,
     onJoinRoom: (serverUrl: String, udpPort: Int, playerName: String, roomCode: String, password: String) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
     var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Host, 1 = Join
     var playerName by rememberSaveable { mutableStateOf(initialPlayerName) }
     var roomName by rememberSaveable { mutableStateOf("Survival SMP") }
@@ -79,6 +91,38 @@ fun HomeScreen(
     var password by rememberSaveable { mutableStateOf("") }
     var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
     var udpPortText by rememberSaveable { mutableStateOf(initialUdpPort.toString()) }
+
+    var isScanningServer by remember { mutableStateOf(false) }
+    var serverStatusMessage by remember { mutableStateOf("Đang tự động quét Server HwightLAN...") }
+    var serverReachable by remember { mutableStateOf(false) }
+    var discoveredCandidates by remember { mutableStateOf<List<DiscoveredServer>>(emptyList()) }
+
+    fun triggerAutoScan() {
+        if (isScanningServer) return
+        scope.launch {
+            isScanningServer = true
+            serverStatusMessage = "Đang tự quét Server LAN Wi-Fi & kiểm tra kết nối..."
+            val port = udpPortText.toIntOrNull() ?: 41820
+            val res = ServerAutoDiscovery.resolveBestServer(
+                context = context,
+                savedWsUrl = serverUrl,
+                savedUdpPort = port
+            )
+            discoveredCandidates = res.candidates
+            serverStatusMessage = res.statusMessage
+            serverReachable = res.selected != null
+            if (res.selected != null) {
+                serverUrl = res.selected.wsUrl
+                udpPortText = res.selected.udpPort.toString()
+                onAutoServerDiscovered(res.selected.wsUrl, res.selected.udpPort)
+            }
+            isScanningServer = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        triggerAutoScan()
+    }
 
     val isBusy = uiState.connectionState == ConnectionState.CONNECTING
 
@@ -342,23 +386,125 @@ fun HomeScreen(
             }
         }
 
-        // Coordination & Relay Server Settings
+        // Coordination & Relay Server Settings + Auto-Discovery Radar
         Card(
             colors = CardDefaults.cardColors(containerColor = HwightColors.SurfaceCard),
-            border = BorderStroke(1.dp, HwightColors.BorderSubtle),
+            border = BorderStroke(
+                1.dp,
+                if (serverReachable) HwightColors.AccentEmerald.copy(alpha = 0.4f) else HwightColors.BorderSubtle
+            ),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Dns, contentDescription = null, tint = HwightColors.AccentAmber, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Cài đặt Server điều phối & Relay", style = MaterialTheme.typography.titleMedium, color = HwightColors.TextPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Dns, contentDescription = null, tint = HwightColors.AccentAmber, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Server điều phối & Relay", style = MaterialTheme.typography.titleMedium, color = HwightColors.TextPrimary)
+                    }
+                    TextButton(
+                        onClick = { triggerAutoScan() },
+                        enabled = !isScanningServer
+                    ) {
+                        if (isScanningServer) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = HwightColors.AccentCyan)
+                        } else {
+                            Icon(Icons.Default.Radar, contentDescription = null, tint = HwightColors.AccentCyan, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isScanningServer) "Đang quét..." else "Quét tự động",
+                            color = HwightColors.AccentCyan,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
+
+                // Live Auto-Discovery Status Banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (serverReachable) HwightColors.AccentEmerald.copy(alpha = 0.12f)
+                            else HwightColors.AccentAmber.copy(alpha = 0.12f)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (serverReachable) HwightColors.AccentEmerald else HwightColors.AccentAmber
+                                )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = serverStatusMessage,
+                            color = HwightColors.TextPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                // Quick 1-Tap Switch Chips for All Discovered Servers
+                if (discoveredCandidates.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        discoveredCandidates.forEach { candidate ->
+                            val isSelected = candidate.wsUrl == serverUrl
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) HwightColors.AccentEmerald.copy(alpha = 0.18f)
+                                        else HwightColors.BgCanvas
+                                    )
+                                    .clickable {
+                                        serverUrl = candidate.wsUrl
+                                        udpPortText = candidate.udpPort.toString()
+                                        serverReachable = true
+                                        serverStatusMessage = "Đã chọn: ${candidate.hostIp}:${candidate.httpPort} (${candidate.sourceLabel} • ${candidate.latencyMs}ms)"
+                                        onAutoServerDiscovered(candidate.wsUrl, candidate.udpPort)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${candidate.sourceLabel}: ${candidate.hostIp}:${candidate.httpPort}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (isSelected) HwightColors.AccentEmerald else HwightColors.TextPrimary
+                                )
+                                Text(
+                                    text = "${candidate.latencyMs} ms",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = HwightColors.AccentCyan
+                                )
+                            }
+                        }
+                    }
+                }
+
                 GamingTextField(
                     value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = "Địa chỉ WebSocket Server",
+                    onValueChange = {
+                        serverUrl = it
+                        serverReachable = false
+                    },
+                    label = "Địa chỉ WebSocket Server (Tự điền hoặc nhập IP VPS)",
                     placeholder = "ws://your-vps-ip:8080/ws"
                 )
                 GamingTextField(

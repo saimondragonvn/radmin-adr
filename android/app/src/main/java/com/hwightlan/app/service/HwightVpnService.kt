@@ -27,11 +27,13 @@ import com.hwightlan.app.network.ControlPlaneClient
 import com.hwightlan.app.network.ControlPlaneListener
 import com.hwightlan.app.network.HostLanMulticastSniffer
 import com.hwightlan.app.network.RoomJoinResult
+import com.hwightlan.app.network.ServerAutoDiscovery
 import com.hwightlan.app.network.TunnelEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -326,6 +328,37 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         VpnSessionRepository.appendLog(LogLevel.WARN, "Mất tín hiệu điều phối #$attempt: $reason")
         VpnSessionRepository.update { it.copy(connectionState = ConnectionState.RECONNECTING) }
         updateNotificationNow()
+
+        // Auto-failover: scan LAN Wi-Fi for a live HwightLAN Server when configured IP fails!
+        if (attempt == 1 || attempt % 3 == 0) {
+            serviceScope.launch {
+                val lanServers = ServerAutoDiscovery.discoverLanServers(
+                    context = applicationContext,
+                    udpPort = udpPortOverride.takeIf { it in 1..65535 } ?: 41820,
+                    timeoutMs = 1100L
+                )
+                val discovered = lanServers.firstOrNull() ?: return@launch
+                val currentNormalized = ControlPlaneClient.normalizeWsUrl(serverWsUrl)
+                if (discovered.wsUrl != currentNormalized) {
+                    serverWsUrl = discovered.wsUrl
+                    udpPortOverride = discovered.udpPort
+                    getSharedPreferences("hwightlan_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putString("server_url", discovered.wsUrl)
+                        .putInt("udp_port", discovered.udpPort)
+                        .apply()
+
+                    VpnSessionRepository.update {
+                        it.copy(serverUrl = discovered.wsUrl, udpPort = discovered.udpPort)
+                    }
+                    VpnSessionRepository.appendLog(
+                        LogLevel.P2P,
+                        "Tự nhận diện Server mới: ${discovered.wsUrl} (${discovered.latencyMs}ms) -> tự động chuyển kết nối!"
+                    )
+                    controlClient?.switchServerUrl(discovered.wsUrl)
+                }
+            }
+        }
     }
 
     override fun onDisconnected(reason: String) {

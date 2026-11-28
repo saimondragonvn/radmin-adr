@@ -135,6 +135,24 @@ class ControlPlaneClient(
         scheduleReconnect("Mạng điện thoại vừa thay đổi")
     }
 
+    /**
+     * Hot-swaps the WebSocket target to an auto-discovered live Server immediately.
+     */
+    fun switchServerUrl(newWsUrl: String) {
+        if (intentionallyClosed.get() || newWsUrl.isBlank()) return
+        val normalized = normalizeWsUrl(newWsUrl)
+        if (normalized == serverUrl) return
+        serverUrl = normalized
+        reconnectAttempt = 0
+        reconnectJob?.cancel()
+        heartbeatJob?.cancel()
+        try {
+            webSocket?.cancel()
+        } catch (_: Exception) {
+        }
+        startConnection()
+    }
+
     fun disconnect() {
         intentionallyClosed.set(true)
         reconnectJob?.cancel()

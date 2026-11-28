@@ -212,6 +212,31 @@ export function createHwightServer(options = {}) {
 
     const { type, roomHash, srcPeerId, dstPeerId, payload } = pkt;
 
+    // 2.0 Zero-Config LAN Auto-Discovery (responds to UDP Broadcast DISCOVER 0x0A)
+    if (type === PacketType.DISCOVER) {
+      const activeHttpPort = httpServer.address()?.port ?? httpPort;
+      const activeUdpPort = advertisedUdpPort || udpSocket.address()?.port || udpPort;
+      const ackPayload = Buffer.from(
+        JSON.stringify({
+          service: 'HwightLAN',
+          httpPort: activeHttpPort,
+          udpPort: activeUdpPort,
+          wsPath: '/ws',
+          activeRooms: rooms.roomsByCode.size,
+        }),
+        'utf8',
+      );
+      const ackFrame = encodeWirePacket({
+        type: PacketType.DISCOVER_ACK,
+        roomHash: 0,
+        srcPeerId: SERVER_PEER_ID,
+        dstPeerId: srcPeerId,
+        payload: ackPayload,
+      });
+      udpSocket.send(ackFrame, rinfo.port, rinfo.address);
+      return;
+    }
+
     // 2a. Peer NAT registration (discovers public ip:port seen by the server)
     if (type === PacketType.REGISTER) {
       let localIp = '';

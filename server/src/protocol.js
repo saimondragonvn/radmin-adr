@@ -14,6 +14,8 @@ export const PacketType = Object.freeze({
   DATA_DIRECT: 0x07,
   DATA_RELAY: 0x08,
   LAN_BEACON: 0x09,
+  DISCOVER: 0x0a,
+  DISCOVER_ACK: 0x0b,
 });
 
 export const BROADCAST_PEER_ID = 0xff;

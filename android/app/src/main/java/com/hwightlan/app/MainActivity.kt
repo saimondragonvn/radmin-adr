@@ -83,6 +83,13 @@ class MainActivity : ComponentActivity() {
                         isBatteryOptimizedIgnored = batteryExemptState.value,
                         onRequestIgnoreBattery = { requestIgnoreBatteryOptimizations() },
                         onDismissError = { VpnSessionRepository.clearError() },
+                        onAutoServerDiscovered = { discoveredUrl, discoveredUdpPort ->
+                            getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(KEY_SERVER, discoveredUrl)
+                                .putInt(KEY_UDP_PORT, discoveredUdpPort)
+                                .apply()
+                        },
                         onCreateRoom = { serverUrl, udpPort, playerName, roomName, password ->
                             savePreferences(playerName, serverUrl, udpPort)
                             val intent = Intent(this, HwightVpnService::class.java).apply {

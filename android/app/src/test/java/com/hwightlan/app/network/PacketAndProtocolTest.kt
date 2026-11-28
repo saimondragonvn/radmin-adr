@@ -113,4 +113,24 @@ class PacketAndProtocolTest {
         tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0x01).toByte()
         assertNull(cryptoB.decrypt(tampered))
     }
+
+    @Test
+    fun `ServerAutoDiscovery builds health URLs and distinguishes private LAN vs public VPS`() {
+        assertEquals("http://192.168.1.130:8080/health", ServerAutoDiscovery.buildHealthUrl("ws://192.168.1.130:8080/ws"))
+        assertEquals("https://lan.example.com/health", ServerAutoDiscovery.buildHealthUrl("wss://lan.example.com/ws"))
+        assertEquals(8080, ServerAutoDiscovery.extractPortFromWsUrl("ws://192.168.1.130:8080/ws"))
+        assertEquals(443, ServerAutoDiscovery.extractPortFromWsUrl("wss://lan.example.com/ws"))
+        assertTrue(ServerAutoDiscovery.isPrivateIpv4Host("192.168.1.130"))
+        assertTrue(!ServerAutoDiscovery.isPrivateIpv4Host("103.20.99.55"))
+
+        val discFrame = WireProtocol.encode(
+            type = WireProtocol.TYPE_DISCOVER,
+            roomHash = 0,
+            srcPeerId = 0,
+            dstPeerId = WireProtocol.SERVER_PEER_ID
+        )
+        val parsed = WireProtocol.decode(discFrame, discFrame.size)
+        assertNotNull(parsed)
+        assertEquals(WireProtocol.TYPE_DISCOVER, parsed!!.type)
+    }
 }
