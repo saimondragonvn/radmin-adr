@@ -40,6 +40,7 @@ interface ControlPlaneListener {
     fun onPeersUpdated(peers: List<PeerInfo>, lanWorld: LanWorldInfo?)
     fun onLanWorldUpdated(lanWorld: LanWorldInfo?)
     fun onBinaryRelayFrame(data: ByteArray)
+    fun onPunchNow(fromPeerId: Int)
     fun onServerError(code: String, message: String)
     fun onReconnecting(attempt: Int, reason: String)
     fun onDisconnected(reason: String)
@@ -130,18 +131,34 @@ class ControlPlaneClient(
     }
 
     /**
-     * Publishes STUN-discovered Public NAT ip:port over WebSocket so peers across
-     * different Wi-Fi / 4G / 5G networks can perform direct UDP Hole Punching.
+     * Publishes STUN-discovered IPv4 AND Global IPv6 NAT endpoints over WebSocket so peers
+     * across different Wi-Fi / 4G / 5G networks can perform direct Dual-Stack UDP Hole Punching.
      */
-    fun publishStunEndpoint(publicIp: String, publicPort: Int, localIp: String, localUdpPort: Int) {
+    fun publishStunEndpoint(
+        publicIp: String,
+        publicPort: Int,
+        publicIpv6: String,
+        publicIpv6Port: Int,
+        localIp: String,
+        localUdpPort: Int
+    ) {
         val payload = JSONObject().apply {
             put("type", "update_endpoint")
             put("publicIp", publicIp)
             put("publicPort", publicPort)
+            put("publicIpv6", publicIpv6)
+            put("publicIpv6Port", publicIpv6Port)
             put("localIp", localIp)
             put("localUdpPort", localUdpPort)
         }.toString()
         webSocket?.send(payload)
+    }
+
+    /**
+     * Asks the coordination server to trigger a synchronized punch burst on remote peers.
+     */
+    fun sendPunchSync() {
+        webSocket?.send(JSONObject().put("type", "punch_sync").toString())
     }
 
     /**
@@ -328,6 +345,10 @@ class ControlPlaneClient(
                 listener.onLanWorldUpdated(parseLanWorld(json.optJSONObject("lanWorld")))
             }
 
+            "punch_now" -> {
+                listener.onPunchNow(json.optInt("fromPeerId", -1))
+            }
+
             "error" -> {
                 val code = json.optString("code", "SERVER_ERROR")
                 val message = json.optString("message", "Lỗi từ Server điều phối")
@@ -353,6 +374,8 @@ class ControlPlaneClient(
                     isHost = obj.optBoolean("isHost"),
                     publicIp = obj.optString("publicIp", ""),
                     publicPort = obj.optInt("publicPort", 0),
+                    publicIpv6 = obj.optString("publicIpv6", ""),
+                    publicIpv6Port = obj.optInt("publicIpv6Port", 0),
                     localIp = obj.optString("localIp", ""),
                     localUdpPort = obj.optInt("localUdpPort", 0),
                     transportMode = if (pid == selfPeerId) TransportMode.DIRECT else TransportMode.CONNECTING,

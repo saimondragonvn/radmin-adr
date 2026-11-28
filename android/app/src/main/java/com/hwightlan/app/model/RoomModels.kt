@@ -37,6 +37,8 @@ data class PeerInfo(
     val isHost: Boolean,
     val publicIp: String = "",
     val publicPort: Int = 0,
+    val publicIpv6: String = "",
+    val publicIpv6Port: Int = 0,
     val localIp: String = "",
     val localUdpPort: Int = 0,
     val pingMs: Int? = null,

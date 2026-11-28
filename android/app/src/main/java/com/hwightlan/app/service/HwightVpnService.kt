@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.NetworkInterface
 
 /**
@@ -183,6 +184,7 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         val effectiveUdpPort = if (udpPortOverride > 0) udpPortOverride else result.udpPort
         val serverHost = ControlPlaneClient.extractHostFromWsUrl(serverWsUrl)
         val localIp = detectLocalIpv4Address()
+        val localGlobalIpv6 = detectGlobalIpv6Address()
 
         val engine = TunnelEngine(
             vpnService = this,
@@ -195,11 +197,13 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
             myVirtualIp = result.virtualIp,
             isHost = result.isHost,
             localWifiIp = localIp,
+            localGlobalIpv6 = localGlobalIpv6,
             sessionKeyBase64 = result.sessionKey,
             sendWsRelayFrame = { frameBytes -> controlClient?.sendBinaryFrame(frameBytes) ?: false },
-            onStunEndpointDiscovered = { pubIp, pubPort, localPort ->
-                controlClient?.publishStunEndpoint(pubIp, pubPort, localIp, localPort)
+            onStunEndpointDiscovered = { pubIp, pubPort, pubIpv6, pubIpv6Port, localPort ->
+                controlClient?.publishStunEndpoint(pubIp, pubPort, pubIpv6, pubIpv6Port, localIp, localPort)
             },
+            onRequestPunchSync = { controlClient?.sendPunchSync() },
             onStatsUpdate = { peers, tx, rx, pubEp ->
                 VpnSessionRepository.update {
                     it.copy(
@@ -324,6 +328,10 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
 
     override fun onBinaryRelayFrame(data: ByteArray) {
         tunnelEngine?.onWebSocketRelayFrame(data)
+    }
+
+    override fun onPunchNow(fromPeerId: Int) {
+        tunnelEngine?.triggerImmediatePunchBurst(fromPeerId)
     }
 
     override fun onServerError(code: String, message: String) {
@@ -601,6 +609,39 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
                         val ip = addr.hostAddress.orEmpty()
                         if (!ip.startsWith("10.66.0.")) return ip
+                    }
+                }
+            }
+            ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Detects a globally routable IPv6 Unicast address (2000::/3) assigned by Vietnamese
+     * fiber/4G/5G ISPs (Viettel, VNPT, FPT) for zero-NAT direct P2P hole punching.
+     */
+    private fun detectGlobalIpv6Address(): String {
+        return try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback || nif.name.startsWith("tun")) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet6Address &&
+                        !addr.isLoopbackAddress &&
+                        !addr.isLinkLocalAddress &&
+                        !addr.isSiteLocalAddress &&
+                        !addr.isMulticastAddress
+                    ) {
+                        val raw = addr.address
+                        // Global Unicast IPv6 starts with binary 001 (2000::/3)
+                        if (raw.size == 16 && (raw[0].toInt() and 0xE0) == 0x20) {
+                            return addr.hostAddress.orEmpty().substringBefore('%')
+                        }
                     }
                 }
             }

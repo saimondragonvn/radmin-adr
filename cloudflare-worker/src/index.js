@@ -51,12 +51,25 @@ export class HwightRoomHub extends DurableObject {
           is_host INTEGER NOT NULL,
           public_ip TEXT NOT NULL DEFAULT '',
           public_port INTEGER NOT NULL DEFAULT 0,
+          public_ipv6 TEXT NOT NULL DEFAULT '',
+          public_ipv6_port INTEGER NOT NULL DEFAULT 0,
           local_ip TEXT NOT NULL DEFAULT '',
           local_udp_port INTEGER NOT NULL DEFAULT 0,
           last_seen_ms INTEGER NOT NULL,
           PRIMARY KEY (room_code, peer_id)
         );
       `);
+      // Safe idempotent migration for existing SQLite Durable Object instances
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE peers ADD COLUMN public_ipv6 TEXT NOT NULL DEFAULT ''");
+      } catch {
+        // Column already exists
+      }
+      try {
+        this.ctx.storage.sql.exec('ALTER TABLE peers ADD COLUMN public_ipv6_port INTEGER NOT NULL DEFAULT 0');
+      } catch {
+        // Column already exists
+      }
     });
   }
 
@@ -162,6 +175,16 @@ export class HwightRoomHub extends DurableObject {
       }
       case 'update_endpoint': {
         this._handleUpdateEndpoint(att, msg);
+        break;
+      }
+      case 'punch_sync': {
+        if (att.roomCode && att.peerId !== null) {
+          this._broadcastRoomJson(
+            att.roomCode,
+            { type: 'punch_now', fromPeerId: att.peerId, ts: Date.now() },
+            att.peerId,
+          );
+        }
         break;
       }
       case 'lan_announce': {
@@ -392,32 +415,45 @@ export class HwightRoomHub extends DurableObject {
     if (!att.roomCode || att.peerId === null) return;
     const pubIp = String(msg.publicIp || '').trim();
     const pubPort = Number(msg.publicPort) || 0;
+    const pubIpv6 = String(msg.publicIpv6 || '').trim();
+    const pubIpv6Port = Number(msg.publicIpv6Port) || 0;
     const locIp = String(msg.localIp || '').trim();
     const locPort = Number(msg.localUdpPort) || 0;
-    if (!pubIp || pubPort <= 0 || pubPort > 65535) return;
+    const hasIpv4 = Boolean(pubIp && pubPort > 0 && pubPort <= 65535);
+    const hasIpv6 = Boolean(pubIpv6 && pubIpv6Port > 0 && pubIpv6Port <= 65535);
+    if (!hasIpv4 && !hasIpv6) return;
 
     const current = this.ctx.storage.sql
       .exec(
-        'SELECT public_ip, public_port, local_ip, local_udp_port FROM peers WHERE room_code = ? AND peer_id = ?',
+        'SELECT public_ip, public_port, public_ipv6, public_ipv6_port, local_ip, local_udp_port FROM peers WHERE room_code = ? AND peer_id = ?',
         att.roomCode,
         att.peerId,
       )
       .toArray()[0];
     if (!current) return;
 
+    const nextPubIp = hasIpv4 ? pubIp : current.public_ip;
+    const nextPubPort = hasIpv4 ? pubPort : current.public_port;
+    const nextPubIpv6 = hasIpv6 ? pubIpv6 : current.public_ipv6;
+    const nextPubIpv6Port = hasIpv6 ? pubIpv6Port : current.public_ipv6_port;
     const nextLocIp = locIp || current.local_ip;
     const nextLocPort = locPort > 0 ? locPort : current.local_udp_port;
     const changed =
-      current.public_ip !== pubIp ||
-      current.public_port !== pubPort ||
+      current.public_ip !== nextPubIp ||
+      current.public_port !== nextPubPort ||
+      current.public_ipv6 !== nextPubIpv6 ||
+      current.public_ipv6_port !== nextPubIpv6Port ||
       current.local_ip !== nextLocIp ||
       current.local_udp_port !== nextLocPort;
 
     this.ctx.storage.sql.exec(
-      `UPDATE peers SET public_ip = ?, public_port = ?, local_ip = ?, local_udp_port = ?, last_seen_ms = ?
+      `UPDATE peers
+       SET public_ip = ?, public_port = ?, public_ipv6 = ?, public_ipv6_port = ?, local_ip = ?, local_udp_port = ?, last_seen_ms = ?
        WHERE room_code = ? AND peer_id = ?`,
-      pubIp,
-      pubPort,
+      nextPubIp,
+      nextPubPort,
+      nextPubIpv6,
+      nextPubIpv6Port,
       nextLocIp,
       nextLocPort,
       Date.now(),
@@ -604,9 +640,11 @@ export class HwightRoomHub extends DurableObject {
       isHost: Boolean(p.is_host),
       publicIp: p.public_ip,
       publicPort: p.public_port,
+      publicIpv6: p.public_ipv6 || '',
+      publicIpv6Port: p.public_ipv6_port || 0,
       localIp: p.local_ip,
       localUdpPort: p.local_udp_port,
-      udpRegistered: Boolean(p.public_ip && p.public_port > 0),
+      udpRegistered: Boolean((p.public_ip && p.public_port > 0) || (p.public_ipv6 && p.public_ipv6_port > 0)),
     }));
 
     let lanWorld = null;

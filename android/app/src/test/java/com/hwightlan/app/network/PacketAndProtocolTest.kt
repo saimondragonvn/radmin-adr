@@ -159,5 +159,28 @@ class PacketAndProtocolTest {
         assertNotNull(parsed)
         assertEquals("113.160.10.25", parsed!!.publicIp)
         assertEquals(51234, parsed.publicPort)
+        assertTrue(!parsed.isIpv6)
+
+        // Also verify RFC 5389 IPv6 XOR-MAPPED-ADDRESS (family = 0x02) for 2405:4802::1 port 41820
+        val txId = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12)
+        val cookieAndTx = byteArrayOf(0x21, 0x12, 0xA4.toByte(), 0x42) + txId
+        val rawV6 = java.net.InetAddress.getByName("2405:4802::1").address
+        val xorV6 = ByteArray(16) { i -> ((rawV6[i].toInt() and 0xFF) xor (cookieAndTx[i].toInt() and 0xFF)).toByte() }
+        val xorPort = 41820 xor 0x2112
+        val respV6 = byteArrayOf(
+            0x01, 0x01, 0x00, 0x18,
+            0x21, 0x12, 0xA4.toByte(), 0x42
+        ) + txId + byteArrayOf(
+            0x00, 0x20, 0x00, 0x14,
+            0x00, 0x02, ((xorPort ushr 8) and 0xFF).toByte(), (xorPort and 0xFF).toByte()
+        ) + xorV6
+        val parsedV6 = StunClient.parseBindingResponse(respV6, respV6.size)
+        assertNotNull(parsedV6)
+        assertTrue(parsedV6!!.isIpv6)
+        assertEquals(41820, parsedV6.publicPort)
+        assertEquals(
+            java.net.InetAddress.getByName("2405:4802::1"),
+            java.net.InetAddress.getByName(parsedV6.publicIp)
+        )
     }
 }

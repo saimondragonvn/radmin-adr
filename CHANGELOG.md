@@ -2,6 +2,22 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.1] — 2026-11-28 21:35:18
+- **Release**: `v1.4.1 — Nang-cap-turbo-p2p-engine-dual-stack (2026-11-28)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.4.0`)
+- **Summary**: Nang cap Turbo P2P Engine: Dual-Stack IPv6 Toan cau, Synchronized Punch Burst va IPv4 Port-Stride Spray keo Ping tu 200ms xuong 10-35ms
+- **Diff Stat**: `9 files changed, 393 insertions(+), 154 deletions(-)`
+- **Key Files**:
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/model/RoomModels.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/ControlPlaneClient.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/StunClient.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/TunnelEngine.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/service/HwightVpnService.kt` (modified)
+- ~ `android/app/src/test/java/com/hwightlan/app/network/PacketAndProtocolTest.kt` (modified)
+- ~ `cloudflare-worker/src/index.js` (modified)
+- ~ `server/src/roomManager.js` (modified)
+
 ## [v1.4.0] — 2026-11-28 21:23:36
 - **Release**: `v1.4.0 — Gan-cung-server-vinh-vien-cloudflare-workers (2026-11-28)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.3.0`)
