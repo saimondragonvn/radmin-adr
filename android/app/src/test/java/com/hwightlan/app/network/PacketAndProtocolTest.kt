@@ -1,0 +1,116 @@
+package com.hwightlan.app.network
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.SecureRandom
+import java.util.Base64
+
+class PacketAndProtocolTest {
+
+    @Test
+    fun `synthesized Minecraft LAN IPv4 UDP packet has valid IPv4 and UDP checksums`() {
+        val payload = MinecraftLanParser.buildPayload("Steve - Survival", 54321)
+        val packets = MinecraftLanParser.buildClientTunInjectionPackets(
+            hostVirtualIp = "10.66.0.1",
+            myVirtualIp = "10.66.0.2",
+            beaconPayload = payload
+        )
+        assertEquals(2, packets.size)
+
+        val unicast = packets[0]
+        val parsed = Ipv4PacketUtil.parseIpv4(unicast, unicast.size)
+        assertNotNull(parsed)
+        assertEquals(Ipv4PacketUtil.PROTO_UDP, parsed!!.protocol)
+        assertEquals("10.66.0.1", Ipv4PacketUtil.ipIntToString(parsed.srcIpInt))
+        assertEquals("10.66.0.2", Ipv4PacketUtil.ipIntToString(parsed.dstIpInt))
+        assertEquals(4445, parsed.dstPort)
+
+        // Verify RFC 1071 IPv4 header checksum matches stored value
+        val storedIpCsum = ((unicast[10].toInt() and 0xFF) shl 8) or (unicast[11].toInt() and 0xFF)
+        assertEquals(storedIpCsum, Ipv4PacketUtil.computeIpHeaderChecksum(unicast, 0, 20))
+
+        // Verify UDP pseudo-header checksum matches stored value
+        val storedUdpCsum = ((unicast[26].toInt() and 0xFF) shl 8) or (unicast[27].toInt() and 0xFF)
+        assertEquals(storedUdpCsum, Ipv4PacketUtil.computeTransportChecksum(unicast, 20, unicast.size, Ipv4PacketUtil.PROTO_UDP))
+
+        // Verify extracted UDP payload parses back into identical Minecraft LAN beacon
+        val extracted = Ipv4PacketUtil.extractUdpPayload(unicast, parsed)
+        assertNotNull(extracted)
+        val beacon = MinecraftLanParser.parse(extracted!!)
+        assertNotNull(beacon)
+        assertEquals(54321, beacon!!.port)
+        assertEquals("Steve - Survival", beacon.motd)
+    }
+
+    @Test
+    fun `TCP SYN MSS clamping rewrites 1460 down to 1240 and updates TCP checksum`() {
+        // Build minimal 20-byte IPv4 + 24-byte TCP SYN packet with MSS = 1460 (0x05B4)
+        val pkt = ByteArray(44)
+        pkt[0] = 0x45
+        pkt[2] = 0x00
+        pkt[3] = 44
+        pkt[8] = 64
+        pkt[9] = Ipv4PacketUtil.PROTO_TCP.toByte()
+        // src 10.66.0.2 -> dst 10.66.0.1
+        pkt[12] = 10; pkt[13] = 66; pkt[14] = 0; pkt[15] = 2
+        pkt[16] = 10; pkt[17] = 66; pkt[18] = 0; pkt[19] = 1
+        // TCP header offset 20: dataOffset = 6 words (24 bytes), SYN flag = 0x02
+        pkt[20] = 0xC0.toByte(); pkt[21] = 0x01
+        pkt[22] = 0xD4.toByte(); pkt[23] = 0x31 // dstPort 54321
+        pkt[32] = 0x60 // Data offset 6 * 4 = 24 bytes
+        pkt[33] = 0x02 // SYN
+        // TCP Option: Kind=2 (MSS), Len=4, Value=1460 (0x05B4)
+        pkt[40] = 0x02; pkt[41] = 0x04; pkt[42] = 0x05; pkt[43] = 0xB4.toByte()
+
+        val parsed = Ipv4PacketUtil.parseIpv4(pkt, pkt.size)!!
+        val clamped = Ipv4PacketUtil.clampTcpSynMss(pkt, parsed, maxMss = 1240)
+        assertTrue(clamped)
+
+        val newMss = ((pkt[42].toInt() and 0xFF) shl 8) or (pkt[43].toInt() and 0xFF)
+        assertEquals(1240, newMss)
+
+        val storedTcpCsum = ((pkt[36].toInt() and 0xFF) shl 8) or (pkt[37].toInt() and 0xFF)
+        assertEquals(storedTcpCsum, Ipv4PacketUtil.computeTransportChecksum(pkt, 20, pkt.size, Ipv4PacketUtil.PROTO_TCP))
+    }
+
+    @Test
+    fun `WireProtocol and RoomCrypto AES-256-GCM round-trip and reject tampering`() {
+        val rawKey = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val keyB64 = Base64.getEncoder().encodeToString(rawKey)
+        val cryptoA = RoomCrypto(keyB64, peerId = 1)
+        val cryptoB = RoomCrypto(keyB64, peerId = 2)
+
+        val secretPacket = "MINECRAFT_CHUNK_DATA_PAYLOAD".toByteArray()
+        val encrypted = cryptoA.encrypt(secretPacket)
+
+        val roomHash = WireProtocol.computeRoomHash("HW7K2P")
+        val frameBytes = WireProtocol.encode(
+            type = WireProtocol.TYPE_DATA_DIRECT,
+            roomHash = roomHash,
+            srcPeerId = 1,
+            dstPeerId = 2,
+            payload = encrypted,
+            flags = WireProtocol.FLAG_ENCRYPTED
+        )
+
+        val decoded = WireProtocol.decode(frameBytes, frameBytes.size)
+        assertNotNull(decoded)
+        assertEquals(roomHash, decoded!!.roomHash)
+        assertEquals(1, decoded.srcPeerId)
+        assertEquals(2, decoded.dstPeerId)
+        assertTrue(decoded.isEncrypted)
+
+        val decrypted = cryptoB.decrypt(decoded.payload)
+        assertNotNull(decrypted)
+        assertArrayEquals(secretPacket, decrypted)
+
+        // Tamper 1 bit -> GCM auth tag MUST fail closed
+        val tampered = decoded.payload.copyOf()
+        tampered[tampered.size - 1] = (tampered[tampered.size - 1].toInt() xor 0x01).toByte()
+        assertNull(cryptoB.decrypt(tampered))
+    }
+}

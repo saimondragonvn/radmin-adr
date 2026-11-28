@@ -1,0 +1,14 @@
+{
+  "name": "hwightlan-server",
+  "version": "1.0.0",
+  "description": "HwightLAN lightweight Virtual LAN Coordination (WebSocket) & NAT Traversal / UDP Relay Server for Minecraft Java Co-op",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/server.test.js"
+  }
+}

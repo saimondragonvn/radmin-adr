@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">HwightLAN</string>
+    <string name="vpn_notification_channel_name">HwightLAN VPN Tunnel</string>
+    <string name="vpn_notification_channel_desc">Duy trì kết nối mạng LAN ảo 10.66.0.x cho Minecraft Java Co-op</string>
+</resources>
