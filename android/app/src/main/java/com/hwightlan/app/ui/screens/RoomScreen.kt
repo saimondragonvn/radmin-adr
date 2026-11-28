@@ -435,6 +435,7 @@ private fun PeerRowItem(peer: PeerInfo, onCopyIp: () -> Unit) {
     val badgeColor = when (peer.transportMode) {
         TransportMode.DIRECT -> HwightColors.AccentEmerald
         TransportMode.RELAY -> HwightColors.AccentAmber
+        TransportMode.RELAY_WSS -> HwightColors.AccentCyan
         TransportMode.CONNECTING -> HwightColors.TextSecondary
     }
     val pingColor = when (val ms = peer.pingMs) {

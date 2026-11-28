@@ -196,6 +196,10 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
             isHost = result.isHost,
             localWifiIp = localIp,
             sessionKeyBase64 = result.sessionKey,
+            sendWsRelayFrame = { frameBytes -> controlClient?.sendBinaryFrame(frameBytes) ?: false },
+            onStunEndpointDiscovered = { pubIp, pubPort, localPort ->
+                controlClient?.publishStunEndpoint(pubIp, pubPort, localIp, localPort)
+            },
             onStatsUpdate = { peers, tx, rx, pubEp ->
                 VpnSessionRepository.update {
                     it.copy(
@@ -318,6 +322,10 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         }
     }
 
+    override fun onBinaryRelayFrame(data: ByteArray) {
+        tunnelEngine?.onWebSocketRelayFrame(data)
+    }
+
     override fun onServerError(code: String, message: String) {
         VpnSessionRepository.appendLog(LogLevel.ERROR, "[$code] $message")
         teardownSession(error = message)
@@ -329,15 +337,16 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         VpnSessionRepository.update { it.copy(connectionState = ConnectionState.RECONNECTING) }
         updateNotificationNow()
 
-        // Auto-failover: scan LAN Wi-Fi for a live HwightLAN Server when configured IP fails!
+        // Auto-failover: if configured IP fails (e.g. switched from Home Wi-Fi to Neighbor Wi-Fi / 4G),
+        // automatically switch to live LAN Server OR Public Cloud WSS Relay!
         if (attempt == 1 || attempt % 3 == 0) {
             serviceScope.launch {
-                val lanServers = ServerAutoDiscovery.discoverLanServers(
+                val res = ServerAutoDiscovery.resolveBestServer(
                     context = applicationContext,
-                    udpPort = udpPortOverride.takeIf { it in 1..65535 } ?: 41820,
-                    timeoutMs = 1100L
+                    savedWsUrl = serverWsUrl,
+                    savedUdpPort = udpPortOverride.takeIf { it in 1..65535 } ?: 41820
                 )
-                val discovered = lanServers.firstOrNull() ?: return@launch
+                val discovered = res.selected ?: return@launch
                 val currentNormalized = ControlPlaneClient.normalizeWsUrl(serverWsUrl)
                 if (discovered.wsUrl != currentNormalized) {
                     serverWsUrl = discovered.wsUrl
@@ -353,7 +362,7 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
                     }
                     VpnSessionRepository.appendLog(
                         LogLevel.P2P,
-                        "Tự nhận diện Server mới: ${discovered.wsUrl} (${discovered.latencyMs}ms) -> tự động chuyển kết nối!"
+                        "Tự chuyển sang ${discovered.sourceLabel}: ${discovered.wsUrl} (${discovered.latencyMs}ms)"
                     )
                     controlClient?.switchServerUrl(discovered.wsUrl)
                 }

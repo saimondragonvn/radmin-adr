@@ -2,6 +2,27 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.2.0] — 2026-11-28 21:00:25
+- **Release**: `v1.2.0 — Nang-cap-hwightlan-choi-khac-mang-wi (2026-11-28)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.1.0`)
+- **Summary**: Nang cap HwightLAN choi khac mang Wi-Fi/4G/5G: Google STUN P2P, WSS Binary Relay cong 443, Render Blueprint va Auto-Failover Cloud Public
+- **Diff Stat**: `12 files changed, 485 insertions(+), 172 deletions(-)`
+- **Key Files**:
+- + `android/app/src/main/java/com/hwightlan/app/network/StunClient.kt` (added)
+- + `render.yaml` (added)
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/MainActivity.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/model/RoomModels.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/ControlPlaneClient.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/ServerAutoDiscovery.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/TunnelEngine.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/service/HwightVpnService.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/ui/screens/RoomScreen.kt` (modified)
+- ~ `android/app/src/test/java/com/hwightlan/app/network/PacketAndProtocolTest.kt` (modified)
+- ~ `server/src/index.js` (modified)
+- ~ `server/src/wsServer.js` (modified)
+- ~ `server/test/server.test.js` (modified)
+
 ## [v1.1.0] — 2026-11-28 20:19:27
 - **Release**: `v1.1.0 — Them-tinh-nang-tu-dong-nhan-dien (2026-11-28)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.0.0`)

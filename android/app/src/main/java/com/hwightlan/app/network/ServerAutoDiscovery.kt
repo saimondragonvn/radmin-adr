@@ -35,20 +35,21 @@ data class AutoDiscoveryResult(
 )
 
 /**
- * Zero-Config Server Auto-Discovery & Health-Check Engine.
+ * Zero-Config Multi-Network Server Auto-Discovery & Auto-Failover Engine.
  *
- * Branch 1 (LAN Wi-Fi): Broadcasts WireProtocol.TYPE_DISCOVER (0x0A) to 255.255.255.255
- *   AND every active IPv4 subnet directed broadcast (e.g. 192.168.1.255) on UDP 41820.
- *   Resolves the exact live Server IP directly from DISCOVER_ACK source address.
- *
- * Branch 2 (Saved / Public VPS): Concurrently checks HTTP GET /health on the saved server URL
- *   so 4G/5G players connecting to a remote VPS stay connected seamlessly.
+ * Works seamlessly across:
+ *  - Branch 1 (Public Internet — Neighbor Wi-Fi / 4G / 5G): Probes saved Public WSS/VPS server
+ *    AND built-in Public Cloud Relay (wss:// port 443).
+ *  - Branch 2 (Local Wi-Fi LAN): Broadcasts UDP DISCOVER (0x0A) on port 41820 for ultra-low
+ *    latency local server discovery when playing on the same Wi-Fi as the host PC.
  */
 object ServerAutoDiscovery {
 
+    const val DEFAULT_PUBLIC_WS_URL = "wss://contractors-boston-weblog-maritime.trycloudflare.com/ws"
+
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(1800, TimeUnit.MILLISECONDS)
-        .readTimeout(1800, TimeUnit.MILLISECONDS)
+        .connectTimeout(3000, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
         .build()
 
     suspend fun resolveBestServer(
@@ -56,48 +57,58 @@ object ServerAutoDiscovery {
         savedWsUrl: String,
         savedUdpPort: Int
     ): AutoDiscoveryResult = coroutineScope {
+        val normalizedSaved = if (savedWsUrl.isNotBlank()) ControlPlaneClient.normalizeWsUrl(savedWsUrl) else ""
+
         val lanDeferred = async(Dispatchers.IO) {
             discoverLanServers(context, udpPort = savedUdpPort.takeIf { it in 1..65535 } ?: 41820)
         }
         val savedDeferred = async(Dispatchers.IO) {
-            if (savedWsUrl.isNotBlank()) probeHttpHealth(savedWsUrl, savedUdpPort) else null
+            if (normalizedSaved.isNotBlank()) probeHttpHealth(normalizedSaved, savedUdpPort) else null
+        }
+        val publicDeferred = async(Dispatchers.IO) {
+            if (DEFAULT_PUBLIC_WS_URL.isNotBlank() && DEFAULT_PUBLIC_WS_URL != normalizedSaved) {
+                probeHttpHealth(DEFAULT_PUBLIC_WS_URL, 41820, overrideLabel = "Cloud Public (4G/Wi-Fi khác)")
+            } else {
+                null
+            }
         }
 
         val lanServers = lanDeferred.await()
         val healthySaved = savedDeferred.await()
+        val healthyPublic = publicDeferred.await()
 
         val merged = LinkedHashMap<String, DiscoveredServer>()
-        for (srv in lanServers) {
-            merged[srv.wsUrl] = srv
+        if (healthySaved != null) merged[healthySaved.wsUrl] = healthySaved
+        if (healthyPublic != null && !merged.containsKey(healthyPublic.wsUrl)) {
+            merged[healthyPublic.wsUrl] = healthyPublic
         }
-        if (healthySaved != null && !merged.containsKey(healthySaved.wsUrl)) {
-            merged[healthySaved.wsUrl] = healthySaved
+        for (srv in lanServers) {
+            if (!merged.containsKey(srv.wsUrl)) merged[srv.wsUrl] = srv
         }
         val candidates = merged.values.sortedBy { it.latencyMs }
 
-        val normalizedSaved = if (savedWsUrl.isNotBlank()) ControlPlaneClient.normalizeWsUrl(savedWsUrl) else ""
         val savedIsPrivateLan = isPrivateIpv4Host(ControlPlaneClient.extractHostFromWsUrl(normalizedSaved))
 
-        // Auto-switch priority:
-        // 1) If saved server is offline -> auto-switch to fastest discovered LAN server!
-        // 2) If saved server is a stale private LAN IP & a faster/live LAN server was found -> auto-switch!
-        // 3) If saved server is a healthy Public VPS (4G/5G mode) -> keep it active!
+        // Selection priority for true cross-network Co-op (Neighbor Wi-Fi / 4G / 5G):
+        // 1) If user has a healthy Public Cloud/VPS URL saved -> ALWAYS keep it so remote friends meet in same room!
+        // 2) If on Home Wi-Fi with local LAN Server live -> use local LAN (same backend when Cloudflare tunnel runs)
+        // 3) If on Neighbor Wi-Fi or 4G/5G (no LAN server, stale 192.168.x.x fails) -> auto-switch to live Public Cloud WSS!
         val chosen = when {
-            healthySaved == null && lanServers.isNotEmpty() -> lanServers.first()
-            savedIsPrivateLan && lanServers.isNotEmpty() -> lanServers.first()
-            healthySaved != null -> healthySaved
+            healthySaved != null && !savedIsPrivateLan -> healthySaved
             lanServers.isNotEmpty() -> lanServers.first()
+            healthyPublic != null -> healthyPublic
+            healthySaved != null -> healthySaved
             else -> null
         }
 
         val switched = chosen != null && chosen.wsUrl != normalizedSaved
         val status = when {
             chosen != null && switched ->
-                "Tự động đổi sang ${chosen.hostIp}:${chosen.httpPort} (${chosen.sourceLabel} • ${chosen.latencyMs}ms)"
+                "Tự động chuyển sang ${chosen.sourceLabel}: ${chosen.hostIp} (${chosen.latencyMs}ms)"
             chosen != null ->
-                "Server sẵn sàng: ${chosen.hostIp}:${chosen.httpPort} (${chosen.sourceLabel} • ${chosen.latencyMs}ms)"
+                "Kết nối sẵn sàng (${chosen.sourceLabel}): ${chosen.hostIp} (${chosen.latencyMs}ms)"
             else ->
-                "Chưa thấy Server trong Wi-Fi — bật Server trên PC cùng Wi-Fi hoặc nhập IP VPS Public (4G/5G)"
+                "Không liên lạc được Server — kiểm tra mạng Internet hoặc nhập địa chỉ Server Public (wss://...)"
         }
 
         AutoDiscoveryResult(
@@ -108,13 +119,10 @@ object ServerAutoDiscovery {
         )
     }
 
-    /**
-     * Broadcasts UDP DISCOVER (0x0A) across the local Wi-Fi subnet and collects DISCOVER_ACK (0x0B).
-     */
     suspend fun discoverLanServers(
         context: Context,
         udpPort: Int = 41820,
-        timeoutMs: Long = 1200L
+        timeoutMs: Long = 1000L
     ): List<DiscoveredServer> = withContext(Dispatchers.IO) {
         val discovered = LinkedHashMap<String, DiscoveredServer>()
         var multicastLock: WifiManager.MulticastLock? = null
@@ -137,11 +145,10 @@ object ServerAutoDiscovery {
 
             socket = DatagramSocket().apply {
                 broadcast = true
-                soTimeout = 250
+                soTimeout = 220
             }
 
             val startNs = System.nanoTime()
-            // Burst 1
             for (addr in targets) {
                 try {
                     socket.send(DatagramPacket(discoverFrame, discoverFrame.size, addr, udpPort))
@@ -156,7 +163,7 @@ object ServerAutoDiscovery {
 
             while (System.currentTimeMillis() < deadlineMs) {
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                if (!sentSecondBurst && elapsedMs >= 200L && discovered.isEmpty()) {
+                if (!sentSecondBurst && elapsedMs >= 180L && discovered.isEmpty()) {
                     sentSecondBurst = true
                     for (addr in targets) {
                         try {
@@ -212,10 +219,11 @@ object ServerAutoDiscovery {
         discovered.values.sortedBy { it.latencyMs }
     }
 
-    /**
-     * Checks GET /health on a configured ws:// or wss:// URL to confirm liveness & RTT.
-     */
-    fun probeHttpHealth(wsUrl: String, fallbackUdpPort: Int): DiscoveredServer? {
+    fun probeHttpHealth(
+        wsUrl: String,
+        fallbackUdpPort: Int,
+        overrideLabel: String? = null
+    ): DiscoveredServer? {
         return try {
             val normalizedWs = ControlPlaneClient.normalizeWsUrl(wsUrl)
             val healthUrl = buildHealthUrl(normalizedWs)
@@ -231,7 +239,7 @@ object ServerAutoDiscovery {
                 val host = ControlPlaneClient.extractHostFromWsUrl(normalizedWs)
                 val httpPort = extractPortFromWsUrl(normalizedWs)
                 val udpPort = json.optInt("udpPort", fallbackUdpPort)
-                val label = if (isPrivateIpv4Host(host)) "LAN đã lưu" else "VPS Public"
+                val label = overrideLabel ?: if (isPrivateIpv4Host(host)) "LAN đã lưu" else "Cloud Public (4G/Wi-Fi khác)"
 
                 DiscoveredServer(
                     wsUrl = normalizedWs,

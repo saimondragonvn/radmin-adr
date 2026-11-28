@@ -3,7 +3,6 @@ package com.hwightlan.app.network
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import com.hwightlan.app.model.LanWorldInfo
 import com.hwightlan.app.model.LogLevel
 import com.hwightlan.app.model.PeerInfo
 import com.hwightlan.app.model.TransportMode
@@ -26,15 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Core Layer-3 TUN <-> Protected UDP Data Plane Engine.
+ * Core Layer-3 TUN <-> 3-Tier Encrypted Data Plane Engine.
  *
- * Handles:
- *  - Reading raw IPv4 packets from Android TUN interface (tun0)
- *  - TCP SYN MSS Clamping (1240 bytes) to avoid 4G/5G fragmentation
- *  - AES-256-GCM encryption/decryption per room
- *  - Dual-path NAT Traversal: UDP Hole Punching (P2P Direct) with instant zero-drop UDP Relay fallback
- *  - Real-time 2s RTT Ping/Pong telemetry per peer
- *  - Minecraft Java Open-to-LAN (224.0.2.60:4445) interception & forged-source Client TUN injection
+ * Automatic 3-Tier Transport Waterfall (Zero-Drop):
+ *  - Tier 1 (Lowest Ping): P2P Direct UDP Hole Punching using RFC 5389 Google/Cloudflare STUN
+ *    running on the exact same protected DatagramSocket.
+ *  - Tier 2 (Fast Relay): Server UDP Relay (port 41820) when available (VPS / Local PC).
+ *  - Tier 3 (Universal 443 Fallback): WebSocket Binary Relay (wss:// port 443) — works on
+ *    neighbor Wi-Fi, strict 4G/5G Symmetric NAT, and free HTTPS-only cloud hosts (Render/Cloudflare).
  */
 class TunnelEngine(
     private val vpnService: VpnService,
@@ -48,6 +46,8 @@ class TunnelEngine(
     private val isHost: Boolean,
     private val localWifiIp: String,
     sessionKeyBase64: String,
+    private val sendWsRelayFrame: (ByteArray) -> Boolean,
+    private val onStunEndpointDiscovered: (publicIp: String, publicPort: Int, localPort: Int) -> Unit,
     private val onStatsUpdate: (peers: List<PeerInfo>, tx: Long, rx: Long, publicEndpoint: String) -> Unit,
     private val onHostMinecraftLanDetected: (port: Int, motd: String) -> Unit,
     private val onClientMinecraftLanReceived: (hostPeerId: Int, hostIp: String, port: Int, motd: String) -> Unit,
@@ -79,6 +79,10 @@ class TunnelEngine(
     @Volatile
     private var relayAddress: InetSocketAddress? = null
     @Volatile
+    private var stunAddresses: List<InetSocketAddress> = emptyList()
+    @Volatile
+    private var lastUdpRegisterAckMs: Long = 0L
+    @Volatile
     private var observedPublicEndpoint: String = ""
     @Volatile
     private var activeHostLanBeacon: ByteArray? = null
@@ -98,8 +102,12 @@ class TunnelEngine(
 
         scope.launch(Dispatchers.IO) {
             try {
-                val resolved = InetAddress.getByName(serverHost)
-                relayAddress = InetSocketAddress(resolved, serverUdpPort)
+                stunAddresses = StunClient.resolveStunAddresses()
+                relayAddress = try {
+                    InetSocketAddress(InetAddress.getByName(serverHost), serverUdpPort)
+                } catch (_: Exception) {
+                    null
+                }
 
                 val sock = DatagramSocket().apply {
                     receiveBufferSize = 512 * 1024
@@ -110,13 +118,14 @@ class TunnelEngine(
                     onLog(LogLevel.WARN, "VpnService.protect() trả về false (đã có addDisallowedApplication bảo vệ)")
                 }
                 udpSocket = sock
-                onLog(LogLevel.INFO, "UDP Tunnel mở trên cổng cục bộ :${sock.localPort} -> Relay $serverHost:$serverUdpPort")
-
-                sendUdpRegister()
+                onLog(LogLevel.INFO, "Mở UDP cục bộ :${sock.localPort} + STUN Google/Cloudflare + WSS Relay 443")
 
                 tunReaderJob = scope.launch(Dispatchers.IO) { runTunReaderLoop() }
                 udpReaderJob = scope.launch(Dispatchers.IO) { runUdpReaderLoop(sock) }
                 maintenanceJob = scope.launch(Dispatchers.IO) { runMaintenanceLoop() }
+
+                sendStunDiscovery()
+                sendUdpRegister()
             } catch (e: Exception) {
                 onLog(LogLevel.ERROR, "Không thể khởi chạy UDP Tunnel: ${e.message}")
             }
@@ -126,6 +135,12 @@ class TunnelEngine(
     fun updatePeers(peerList: List<PeerInfo>) {
         val activeIds = peerList.map { it.peerId }.toSet()
         peers.keys.filter { it !in activeIds }.forEach { peers.remove(it) }
+
+        val defaultRelayMode = if (isUdpRelayAlive(SystemClock.elapsedRealtime())) {
+            TransportMode.RELAY
+        } else {
+            TransportMode.RELAY_WSS
+        }
 
         for (p in peerList) {
             val existing = peers[p.peerId]
@@ -150,7 +165,7 @@ class TunnelEngine(
                     info = p,
                     publicEndpoint = pubAddr,
                     localEndpoint = locAddr,
-                    transportMode = if (p.isSelf) TransportMode.DIRECT else TransportMode.RELAY
+                    transportMode = if (p.isSelf) TransportMode.DIRECT else defaultRelayMode
                 )
             } else {
                 val endpointChanged = existing.publicEndpoint != pubAddr
@@ -158,11 +173,22 @@ class TunnelEngine(
                 if (pubAddr != null) existing.publicEndpoint = pubAddr
                 if (locAddr != null) existing.localEndpoint = locAddr
                 if (endpointChanged && !p.isSelf) {
-                    existing.lastPunchSentMs = 0L // Trigger immediate re-punch
+                    existing.lastPunchSentMs = 0L // Trigger immediate hole punch
                 }
             }
         }
         publishStats()
+    }
+
+    /**
+     * Receives a Tier-3 Binary WebSocket Relay frame from ControlPlaneClient and injects it
+     * into the exact same decrypt/TUN/LAN/Ping pipeline as UDP frames.
+     */
+    fun onWebSocketRelayFrame(rawBytes: ByteArray) {
+        if (!running.get()) return
+        val frame = WireProtocol.decode(rawBytes, rawBytes.size) ?: return
+        if (frame.roomHash != roomHash) return
+        handleRelayedOrControlFrame(frame, senderAddr = null, cameViaWss = true)
     }
 
     /**
@@ -186,18 +212,21 @@ class TunnelEngine(
      */
     fun onUnderlyingNetworkChanged() {
         if (!running.get()) return
-        onLog(LogLevel.WARN, "Phát hiện đổi mạng (Wi-Fi/4G) — đang đăng ký lại NAT & đục lỗ P2P...")
+        onLog(LogLevel.WARN, "Phát hiện đổi mạng (Wi-Fi/4G) — đang truy vấn lại STUN & đục lỗ P2P...")
         scope.launch(Dispatchers.IO) {
+            lastUdpRegisterAckMs = 0L
             for (runtime in peers.values) {
                 if (!runtime.info.isSelf) {
                     runtime.lastDirectSeenMs = 0L
                     runtime.directEndpoint = null
-                    runtime.transportMode = TransportMode.RELAY
+                    runtime.transportMode = TransportMode.RELAY_WSS
                     runtime.lastPunchSentMs = 0L
                 }
             }
+            sendStunDiscovery()
             sendUdpRegister()
-            delay(250)
+            delay(300)
+            sendStunDiscovery()
             sendUdpRegister()
         }
     }
@@ -276,11 +305,19 @@ class TunnelEngine(
         }
     }
 
+    /**
+     * 3-Tier Automatic Waterfall:
+     *  Tier 1: P2P Direct UDP (lowest ping)
+     *  Tier 2: Server UDP Relay 41820 (if UDP relay alive)
+     *  Tier 3: WebSocket Binary Relay 443 (100% unblockable across neighbor Wi-Fi / 4G / Render / Cloudflare)
+     */
     private fun sendEncryptedDataToPeer(target: PeerRuntime, encryptedPayload: ByteArray) {
-        val sock = udpSocket ?: return
+        val sock = udpSocket
         val now = SystemClock.elapsedRealtime()
         val directEp = target.directEndpoint
-        if (directEp != null && (now - target.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS) {
+
+        // Tier 1: P2P Direct UDP
+        if (sock != null && directEp != null && (now - target.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS) {
             val frame = WireProtocol.encode(
                 type = WireProtocol.TYPE_DATA_DIRECT,
                 roomHash = roomHash,
@@ -290,34 +327,48 @@ class TunnelEngine(
                 flags = WireProtocol.FLAG_ENCRYPTED
             )
             sendDatagramSafe(sock, frame, directEp)
-        } else {
-            val relay = relayAddress ?: return
+            return
+        }
+
+        val relayFrame = WireProtocol.encode(
+            type = WireProtocol.TYPE_DATA_RELAY,
+            roomHash = roomHash,
+            srcPeerId = myPeerId,
+            dstPeerId = target.info.peerId,
+            payload = encryptedPayload,
+            flags = WireProtocol.FLAG_ENCRYPTED
+        )
+
+        // Tier 2: UDP Relay (when VPS/LAN UDP 41820 is open)
+        val udpRelay = relayAddress
+        if (sock != null && udpRelay != null && isUdpRelayAlive(now)) {
             if (target.transportMode == TransportMode.DIRECT) {
                 target.transportMode = TransportMode.RELAY
-                onLog(LogLevel.WARN, "P2P với ${target.info.playerName} gián đoạn -> tự động chuyển sang UDP Relay")
+                onLog(LogLevel.WARN, "P2P với ${target.info.playerName} gián đoạn -> chuyển sang UDP Relay")
             }
-            val frame = WireProtocol.encode(
-                type = WireProtocol.TYPE_DATA_RELAY,
-                roomHash = roomHash,
-                srcPeerId = myPeerId,
-                dstPeerId = target.info.peerId,
-                payload = encryptedPayload,
-                flags = WireProtocol.FLAG_ENCRYPTED
-            )
-            sendDatagramSafe(sock, frame, relay)
+            sendDatagramSafe(sock, relayFrame, udpRelay)
+            return
         }
+
+        // Tier 3: Universal WebSocket Binary Relay (Port 443)
+        if (target.transportMode != TransportMode.RELAY_WSS) {
+            target.transportMode = TransportMode.RELAY_WSS
+            onLog(LogLevel.INFO, "Đang truyền qua WSS Relay 443 với ${target.info.playerName} (vẫn tiếp tục đục lỗ P2P ngầm)")
+        }
+        sendWsRelayFrame(relayFrame)
     }
 
     private fun sendLanBeaconToRoom(beaconPayload: ByteArray) {
-        val sock = udpSocket ?: return
+        val sock = udpSocket
         val encrypted = crypto.encrypt(beaconPayload)
         val now = SystemClock.elapsedRealtime()
+        val udpAlive = isUdpRelayAlive(now)
 
         var sentViaRelayBroadcast = false
         for (target in peers.values) {
             if (target.info.isSelf) continue
             val directEp = target.directEndpoint
-            if (directEp != null && (now - target.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS) {
+            if (sock != null && directEp != null && (now - target.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS) {
                 val frame = WireProtocol.encode(
                     type = WireProtocol.TYPE_LAN_BEACON,
                     roomHash = roomHash,
@@ -328,7 +379,6 @@ class TunnelEngine(
                 )
                 sendDatagramSafe(sock, frame, directEp)
             } else if (!sentViaRelayBroadcast) {
-                val relay = relayAddress ?: continue
                 val frame = WireProtocol.encode(
                     type = WireProtocol.TYPE_LAN_BEACON,
                     roomHash = roomHash,
@@ -337,7 +387,12 @@ class TunnelEngine(
                     payload = encrypted,
                     flags = WireProtocol.FLAG_ENCRYPTED
                 )
-                sendDatagramSafe(sock, frame, relay)
+                val udpRelay = relayAddress
+                if (sock != null && udpRelay != null && udpAlive) {
+                    sendDatagramSafe(sock, frame, udpRelay)
+                } else {
+                    sendWsRelayFrame(frame)
+                }
                 sentViaRelayBroadcast = true
             }
         }
@@ -356,12 +411,29 @@ class TunnelEngine(
                 continue
             }
 
+            // 1. Check RFC 5389 Google/Cloudflare STUN Binding Response first
+            if (StunClient.isStunResponse(packet.data, packet.length)) {
+                val stunEp = StunClient.parseBindingResponse(packet.data, packet.length)
+                if (stunEp != null) {
+                    val label = "${stunEp.publicIp}:${stunEp.publicPort}"
+                    if (label != observedPublicEndpoint) {
+                        observedPublicEndpoint = label
+                        onLog(LogLevel.P2P, "STUN Public NAT của bạn: $label (sẵn sàng đục lỗ P2P toàn cầu)")
+                        publishStats()
+                    }
+                    onStunEndpointDiscovered(stunEp.publicIp, stunEp.publicPort, sock.localPort)
+                }
+                continue
+            }
+
+            // 2. Otherwise decode 12-byte HwightLAN WireProtocol frame
             val frame = WireProtocol.decode(packet.data, packet.length) ?: continue
             if (frame.roomHash != roomHash) continue
             val senderAddr = packet.socketAddress as? InetSocketAddress ?: continue
 
             when (frame.type) {
                 WireProtocol.TYPE_REGISTER_ACK -> {
+                    lastUdpRegisterAckMs = SystemClock.elapsedRealtime()
                     try {
                         val json = JSONObject(frame.payload.toString(Charsets.UTF_8))
                         val pubIp = json.optString("publicIp")
@@ -370,7 +442,7 @@ class TunnelEngine(
                             val ep = "$pubIp:$pubPort"
                             if (ep != observedPublicEndpoint) {
                                 observedPublicEndpoint = ep
-                                onLog(LogLevel.INFO, "NAT Public Endpoint của bạn: $ep")
+                                onLog(LogLevel.INFO, "Server UDP NAT Endpoint của bạn: $ep")
                                 publishStats()
                             }
                         }
@@ -389,7 +461,6 @@ class TunnelEngine(
                             onLog(LogLevel.P2P, "Vượt NAT thành công! P2P trực tiếp với ${peer.info.playerName} (${senderAddr.address.hostAddress}:${senderAddr.port})")
                         }
                     }
-                    // Immediately echo PUNCH_ACK to the exact source address to confirm bidirectional hole
                     val ack = WireProtocol.encode(
                         type = WireProtocol.TYPE_PUNCH_ACK,
                         roomHash = roomHash,
@@ -411,18 +482,32 @@ class TunnelEngine(
                     }
                 }
 
-                WireProtocol.TYPE_PING -> {
-                    val isFromRelay = isRelayAddress(senderAddr)
-                    val pong = WireProtocol.encode(
-                        type = WireProtocol.TYPE_PONG,
-                        roomHash = roomHash,
-                        srcPeerId = myPeerId,
-                        dstPeerId = frame.srcPeerId,
-                        payload = frame.payload
-                    )
-                    if (isFromRelay) {
-                        relayAddress?.let { sendDatagramSafe(sock, pong, it) }
-                    } else {
+                else -> handleRelayedOrControlFrame(frame, senderAddr = senderAddr, cameViaWss = false)
+            }
+        }
+    }
+
+    private fun handleRelayedOrControlFrame(
+        frame: WireProtocol.Frame,
+        senderAddr: InetSocketAddress?,
+        cameViaWss: Boolean
+    ) {
+        val sock = udpSocket
+        val isFromUdpRelay = !cameViaWss && senderAddr != null && isRelayAddress(senderAddr)
+
+        when (frame.type) {
+            WireProtocol.TYPE_PING -> {
+                val pong = WireProtocol.encode(
+                    type = WireProtocol.TYPE_PONG,
+                    roomHash = roomHash,
+                    srcPeerId = myPeerId,
+                    dstPeerId = frame.srcPeerId,
+                    payload = frame.payload
+                )
+                when {
+                    cameViaWss -> sendWsRelayFrame(pong)
+                    isFromUdpRelay -> relayAddress?.let { if (sock != null) sendDatagramSafe(sock, pong, it) }
+                    senderAddr != null && sock != null -> {
                         peers[frame.srcPeerId]?.let {
                             it.directEndpoint = senderAddr
                             it.lastDirectSeenMs = SystemClock.elapsedRealtime()
@@ -431,64 +516,66 @@ class TunnelEngine(
                         sendDatagramSafe(sock, pong, senderAddr)
                     }
                 }
+            }
 
-                WireProtocol.TYPE_PONG -> {
-                    val peer = peers[frame.srcPeerId] ?: continue
-                    val seq = Ipv4PacketUtil.decodeInt64BE(frame.payload, 0)
-                    if (seq == peer.lastPingSeq && peer.lastPingSentNs > 0L) {
-                        val rttMs = ((System.nanoTime() - peer.lastPingSentNs) / 1_000_000L).toInt().coerceIn(1, 9999)
-                        peer.pingMs = rttMs
-                    }
-                    if (!isRelayAddress(senderAddr)) {
+            WireProtocol.TYPE_PONG -> {
+                val peer = peers[frame.srcPeerId] ?: return
+                val seq = Ipv4PacketUtil.decodeInt64BE(frame.payload, 0)
+                if (seq == peer.lastPingSeq && peer.lastPingSentNs > 0L) {
+                    val rttMs = ((System.nanoTime() - peer.lastPingSentNs) / 1_000_000L).toInt().coerceIn(1, 9999)
+                    peer.pingMs = rttMs
+                }
+                val directAlive = (SystemClock.elapsedRealtime() - peer.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS
+                when {
+                    !cameViaWss && !isFromUdpRelay && senderAddr != null -> {
                         peer.directEndpoint = senderAddr
                         peer.lastDirectSeenMs = SystemClock.elapsedRealtime()
                         peer.transportMode = TransportMode.DIRECT
-                    } else if (SystemClock.elapsedRealtime() - peer.lastDirectSeenMs > DIRECT_TIMEOUT_MS) {
-                        peer.transportMode = TransportMode.RELAY
+                    }
+                    cameViaWss && !directAlive -> peer.transportMode = TransportMode.RELAY_WSS
+                    isFromUdpRelay && !directAlive -> peer.transportMode = TransportMode.RELAY
+                }
+            }
+
+            WireProtocol.TYPE_DATA_DIRECT, WireProtocol.TYPE_DATA_RELAY -> {
+                if (!cameViaWss && frame.type == WireProtocol.TYPE_DATA_DIRECT && senderAddr != null && !isFromUdpRelay) {
+                    peers[frame.srcPeerId]?.let {
+                        it.directEndpoint = senderAddr
+                        it.lastDirectSeenMs = SystemClock.elapsedRealtime()
+                        it.transportMode = TransportMode.DIRECT
                     }
                 }
+                val rawIpPacket = if (frame.isEncrypted) {
+                    crypto.decrypt(frame.payload)
+                } else {
+                    frame.payload
+                } ?: return
 
-                WireProtocol.TYPE_DATA_DIRECT, WireProtocol.TYPE_DATA_RELAY -> {
-                    if (frame.type == WireProtocol.TYPE_DATA_DIRECT && !isRelayAddress(senderAddr)) {
-                        peers[frame.srcPeerId]?.let {
-                            it.directEndpoint = senderAddr
-                            it.lastDirectSeenMs = SystemClock.elapsedRealtime()
-                            it.transportMode = TransportMode.DIRECT
-                        }
-                    }
-                    val rawIpPacket = if (frame.isEncrypted) {
-                        crypto.decrypt(frame.payload)
-                    } else {
-                        frame.payload
-                    } ?: continue
-
-                    if (Ipv4PacketUtil.parseIpv4(rawIpPacket, rawIpPacket.size) != null) {
-                        writePacketToTun(rawIpPacket)
-                        rxPackets.incrementAndGet()
-                    }
+                if (Ipv4PacketUtil.parseIpv4(rawIpPacket, rawIpPacket.size) != null) {
+                    writePacketToTun(rawIpPacket)
+                    rxPackets.incrementAndGet()
                 }
+            }
 
-                WireProtocol.TYPE_LAN_BEACON -> {
-                    if (frame.srcPeerId == myPeerId) continue
-                    val rawBeacon = if (frame.isEncrypted) {
-                        crypto.decrypt(frame.payload)
-                    } else {
-                        frame.payload
-                    } ?: continue
+            WireProtocol.TYPE_LAN_BEACON -> {
+                if (frame.srcPeerId == myPeerId) return
+                val rawBeacon = if (frame.isEncrypted) {
+                    crypto.decrypt(frame.payload)
+                } else {
+                    frame.payload
+                } ?: return
 
-                    val parsedBeacon = MinecraftLanParser.parse(rawBeacon) ?: continue
-                    val hostIp = "10.66.0.${frame.srcPeerId}"
-                    onClientMinecraftLanReceived(frame.srcPeerId, hostIp, parsedBeacon.port, parsedBeacon.motd)
+                val parsedBeacon = MinecraftLanParser.parse(rawBeacon) ?: return
+                val hostIp = "10.66.0.${frame.srcPeerId}"
+                onClientMinecraftLanReceived(frame.srcPeerId, hostIp, parsedBeacon.port, parsedBeacon.motd)
 
-                    // Inject raw IPv4/UDP packets into Client TUN with forged Host virtual source IP
-                    val injectedPackets = MinecraftLanParser.buildClientTunInjectionPackets(
-                        hostVirtualIp = hostIp,
-                        myVirtualIp = myVirtualIp,
-                        beaconPayload = rawBeacon
-                    )
-                    for (pkt in injectedPackets) {
-                        writePacketToTun(pkt)
-                    }
+                val injectedPackets = MinecraftLanParser.buildClientTunInjectionPackets(
+                    hostVirtualIp = hostIp,
+                    myVirtualIp = myVirtualIp,
+                    beaconPayload = rawBeacon
+                )
+                for (pkt in injectedPackets) {
+                    writePacketToTun(pkt)
                 }
             }
         }
@@ -502,9 +589,12 @@ class TunnelEngine(
             val sock = udpSocket ?: continue
             val now = SystemClock.elapsedRealtime()
 
-            // Refresh NAT mapping with server every 10 seconds
+            // Refresh STUN & Server UDP NAT pinhole periodically
             if (tick % 5 == 0) {
                 sendUdpRegister()
+            }
+            if (tick % 10 == 0) {
+                sendStunDiscovery()
             }
 
             // Re-broadcast Host's active Minecraft LAN beacon every 2s for auto-discovery
@@ -514,13 +604,14 @@ class TunnelEngine(
                 }
             }
 
+            val udpAlive = isUdpRelayAlive(now)
             for (peer in peers.values) {
                 if (peer.info.isSelf) continue
 
                 val directAlive = peer.directEndpoint != null && (now - peer.lastDirectSeenMs) <= DIRECT_TIMEOUT_MS
                 if (!directAlive) {
-                    peer.transportMode = TransportMode.RELAY
-                    // Attempt UDP Hole Punching every 4s until direct P2P opens
+                    peer.transportMode = if (udpAlive) TransportMode.RELAY else TransportMode.RELAY_WSS
+                    // Attempt UDP Hole Punching every 4s using STUN public + local endpoints
                     if (now - peer.lastPunchSentMs >= 4_000L) {
                         peer.lastPunchSentMs = now
                         val punch = WireProtocol.encode(
@@ -534,7 +625,7 @@ class TunnelEngine(
                     }
                 }
 
-                // Measure live RTT Ping over current active path (Direct or Relay)
+                // Measure live RTT Ping over current active tier (Direct UDP / UDP Relay / WSS Relay)
                 val seq = pingSeqGenerator.getAndIncrement()
                 peer.lastPingSeq = seq
                 peer.lastPingSentNs = System.nanoTime()
@@ -545,13 +636,25 @@ class TunnelEngine(
                     dstPeerId = peer.info.peerId,
                     payload = Ipv4PacketUtil.encodeInt64BE(seq)
                 )
-                val targetEndpoint = if (directAlive) peer.directEndpoint else relayAddress
-                if (targetEndpoint != null) {
-                    sendDatagramSafe(sock, pingFrame, targetEndpoint)
+                val directTarget = peer.directEndpoint
+                val udpRelay = relayAddress
+                when {
+                    directAlive && directTarget != null -> sendDatagramSafe(sock, pingFrame, directTarget)
+                    udpAlive && udpRelay != null -> sendDatagramSafe(sock, pingFrame, udpRelay)
+                    else -> sendWsRelayFrame(pingFrame)
                 }
             }
 
             publishStats()
+        }
+    }
+
+    private fun sendStunDiscovery() {
+        val sock = udpSocket ?: return
+        val targets = stunAddresses.ifEmpty { StunClient.resolveStunAddresses().also { stunAddresses = it } }
+        for (stunAddr in targets) {
+            val req = StunClient.buildBindingRequest()
+            sendDatagramSafe(sock, req, stunAddr)
         }
     }
 
@@ -571,6 +674,10 @@ class TunnelEngine(
             payload = payload
         )
         sendDatagramSafe(sock, frame, relay)
+    }
+
+    private fun isUdpRelayAlive(nowMs: Long): Boolean {
+        return lastUdpRegisterAckMs > 0L && (nowMs - lastUdpRegisterAckMs) <= UDP_RELAY_TIMEOUT_MS
     }
 
     private fun writePacketToTun(packet: ByteArray) {
@@ -608,5 +715,6 @@ class TunnelEngine(
 
     companion object {
         private const val DIRECT_TIMEOUT_MS = 8_500L
+        private const val UDP_RELAY_TIMEOUT_MS = 25_000L
     }
 }

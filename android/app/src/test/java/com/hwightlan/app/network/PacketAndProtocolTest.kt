@@ -133,4 +133,31 @@ class PacketAndProtocolTest {
         assertNotNull(parsed)
         assertEquals(WireProtocol.TYPE_DISCOVER, parsed!!.type)
     }
+
+    @Test
+    fun `StunClient builds RFC 5389 request and parses XOR-MAPPED-ADDRESS IPv4 response`() {
+        val req = StunClient.buildBindingRequest()
+        assertEquals(20, req.size)
+        assertEquals(0x00, req[0].toInt() and 0xFF)
+        assertEquals(0x01, req[1].toInt() and 0xFF)
+        assertEquals(0x21, req[4].toInt() and 0xFF)
+        assertEquals(0x12, req[5].toInt() and 0xFF)
+
+        // Craft valid STUN Binding Success Response with XOR-MAPPED-ADDRESS for 113.160.10.25:51234
+        // Port 51234 (0xC822) XOR 0x2112 = 0xE930
+        // IP 113.160.10.25 XOR 0x21.0x12.0xA4.0x42 = (0x71^0x21=0x50, 0xA0^0x12=0xB2, 0x0A^0xA4=0xAE, 0x19^0x42=0x5B)
+        val resp = byteArrayOf(
+            0x01, 0x01, 0x00, 0x0C, // Binding Success Response, length 12
+            0x21, 0x12, 0xA4.toByte(), 0x42, // Magic Cookie
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, // Transaction ID
+            0x00, 0x20, 0x00, 0x08, // Attr XOR-MAPPED-ADDRESS, len 8
+            0x00, 0x01, 0xE9.toByte(), 0x30, // Family IPv4, XOR Port
+            0x50, 0xB2.toByte(), 0xAE.toByte(), 0x5B // XOR IP
+        )
+        assertTrue(StunClient.isStunResponse(resp, resp.size))
+        val parsed = StunClient.parseBindingResponse(resp, resp.size)
+        assertNotNull(parsed)
+        assertEquals("113.160.10.25", parsed!!.publicIp)
+        assertEquals(51234, parsed.publicPort)
+    }
 }

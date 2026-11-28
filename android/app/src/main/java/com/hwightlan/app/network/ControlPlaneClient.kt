@@ -13,6 +13,8 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -37,6 +39,7 @@ interface ControlPlaneListener {
     fun onRoomJoined(result: RoomJoinResult)
     fun onPeersUpdated(peers: List<PeerInfo>, lanWorld: LanWorldInfo?)
     fun onLanWorldUpdated(lanWorld: LanWorldInfo?)
+    fun onBinaryRelayFrame(data: ByteArray)
     fun onServerError(code: String, message: String)
     fun onReconnecting(attempt: Int, reason: String)
     fun onDisconnected(reason: String)
@@ -126,6 +129,29 @@ class ControlPlaneClient(
         webSocket?.send(payload)
     }
 
+    /**
+     * Publishes STUN-discovered Public NAT ip:port over WebSocket so peers across
+     * different Wi-Fi / 4G / 5G networks can perform direct UDP Hole Punching.
+     */
+    fun publishStunEndpoint(publicIp: String, publicPort: Int, localIp: String, localUdpPort: Int) {
+        val payload = JSONObject().apply {
+            put("type", "update_endpoint")
+            put("publicIp", publicIp)
+            put("publicPort", publicPort)
+            put("localIp", localIp)
+            put("localUdpPort", localUdpPort)
+        }.toString()
+        webSocket?.send(payload)
+    }
+
+    /**
+     * Tier-3 universal fallback: relays an encrypted 12-byte WireProtocol frame over
+     * WebSocket Binary (port 443) when both P2P UDP and Server UDP Relay are blocked.
+     */
+    fun sendBinaryFrame(frameBytes: ByteArray): Boolean {
+        return webSocket?.send(frameBytes.toByteString()) ?: false
+    }
+
     fun triggerImmediateReconnect() {
         if (intentionallyClosed.get() || serverUrl.isBlank()) return
         try {
@@ -198,6 +224,10 @@ class ControlPlaneClient(
 
             override fun onMessage(ws: WebSocket, text: String) {
                 handleJsonMessage(text)
+            }
+
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                listener.onBinaryRelayFrame(bytes.toByteArray())
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -352,8 +382,19 @@ class ControlPlaneClient(
             if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) {
                 return if (trimmed.endsWith("/ws")) trimmed else "${trimmed.trimEnd('/')}/ws"
             }
-            val cleaned = trimmed.removePrefix("http://").removePrefix("https://").trimEnd('/')
-            return if (cleaned.endsWith("/ws")) "ws://$cleaned" else "ws://$cleaned/ws"
+            if (trimmed.startsWith("https://")) {
+                val hostPath = trimmed.removePrefix("https://").trimEnd('/')
+                return if (hostPath.endsWith("/ws")) "wss://$hostPath" else "wss://$hostPath/ws"
+            }
+            if (trimmed.startsWith("http://")) {
+                val hostPath = trimmed.removePrefix("http://").trimEnd('/')
+                return if (hostPath.endsWith("/ws")) "ws://$hostPath" else "ws://$hostPath/ws"
+            }
+            val cleaned = trimmed.trimEnd('/')
+            val hostOnly = cleaned.substringBefore("/").substringBefore(":")
+            val isIpOrLocal = hostOnly.all { it.isDigit() || it == '.' } || hostOnly == "localhost"
+            val scheme = if (isIpOrLocal) "ws://" else "wss://"
+            return if (cleaned.endsWith("/ws")) "$scheme$cleaned" else "$scheme$cleaned/ws"
         }
 
         fun extractHostFromWsUrl(wsUrl: String): String {

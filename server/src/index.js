@@ -15,7 +15,7 @@ import {
  */
 export function createHwightServer(options = {}) {
   const host = options.host ?? process.env.HOST ?? '0.0.0.0';
-  const httpPort = Number(options.httpPort ?? process.env.HTTP_PORT ?? 8080);
+  const httpPort = Number(options.httpPort ?? process.env.PORT ?? process.env.HTTP_PORT ?? 8080);
   const udpPort = Number(options.udpPort ?? process.env.UDP_PORT ?? 41820);
   const advertisedUdpPort = Number(options.publicUdpPort ?? process.env.PUBLIC_UDP_PORT ?? udpPort);
   const maxPeersPerRoom = Number(options.maxPeersPerRoom ?? process.env.MAX_PEERS_PER_ROOM ?? 16);
@@ -28,9 +28,11 @@ export function createHwightServer(options = {}) {
 
   const rooms = new RoomManager({ maxPeersPerRoom, peerTimeoutMs });
   let relayedPackets = 0;
+  let wsRelayedPackets = 0;
   let relayedBytes = 0;
+  let udpAvailable = false;
 
-  // 1. HTTP Health & Info Server + WebSocket Signaling Upgrade
+  // 1. HTTP Health & Info Server + WebSocket Signaling & Binary Relay Upgrade
   const httpServer = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/') {
       const stats = rooms.getStats();
@@ -38,10 +40,14 @@ export function createHwightServer(options = {}) {
       res.end(
         JSON.stringify({
           service: 'HwightLAN Coordination & Relay Server',
+          version: '2.0.0',
           status: 'ok',
-          udpPort: udpSocket.address()?.port ?? advertisedUdpPort,
+          udpAvailable,
+          wsRelayAvailable: true,
+          udpPort: udpAvailable ? (udpSocket.address()?.port ?? advertisedUdpPort) : advertisedUdpPort,
           ...stats,
           relayedPackets,
+          wsRelayedPackets,
           relayedBytes,
           uptimeSec: Math.floor(process.uptime()),
         }),
@@ -79,6 +85,38 @@ export function createHwightServer(options = {}) {
     };
 
     ws.on('message', (raw) => {
+      // Fast-path Binary WebSocket Relay (Tier-3 fallback for HTTPS-only hosts / strict 4G NAT)
+      if (Buffer.isBuffer(raw)) {
+        if (!session.roomCode || session.peerId === null) return;
+        const pkt = parseWirePacket(raw);
+        if (!pkt || pkt.srcPeerId !== session.peerId) return;
+
+        const room = rooms.roomsByCode.get(session.roomCode);
+        if (!room || room.hash !== (pkt.roomHash >>> 0)) return;
+        const sender = room.peers.get(session.peerId);
+        if (!sender) return;
+        sender.lastSeenMs = Date.now();
+
+        if (pkt.dstPeerId === BROADCAST_PEER_ID) {
+          for (const target of room.peers.values()) {
+            if (target.peerId === session.peerId) continue;
+            if (target.ws && !target.ws.closed) {
+              target.ws.sendBinary(raw);
+              wsRelayedPackets++;
+              relayedBytes += raw.length;
+            }
+          }
+        } else {
+          const target = room.peers.get(pkt.dstPeerId);
+          if (target && target.ws && !target.ws.closed) {
+            target.ws.sendBinary(raw);
+            wsRelayedPackets++;
+            relayedBytes += raw.length;
+          }
+        }
+        return;
+      }
+
       let msg;
       try {
         msg = JSON.parse(typeof raw === 'string' ? raw : raw.toString('utf8'));
@@ -87,7 +125,7 @@ export function createHwightServer(options = {}) {
         return;
       }
 
-      const activeUdpPort = advertisedUdpPort || udpSocket.address()?.port || udpPort;
+      const activeUdpPort = advertisedUdpPort || (udpAvailable ? udpSocket.address()?.port : 0) || udpPort;
 
       switch (msg.type) {
         case 'create_room': {
@@ -176,6 +214,28 @@ export function createHwightServer(options = {}) {
             type: 'lan_world_updated',
             lanWorld: room.lanWorld,
           });
+          break;
+        }
+
+        case 'update_endpoint': {
+          // Peer reports its STUN-discovered Public NAT ip:port over WebSocket (enables P2P even on HTTPS-only servers!)
+          if (!session.roomCode || session.peerId === null) return;
+          const room = rooms.roomsByCode.get(session.roomCode);
+          if (!room) return;
+          const pubIp = String(msg.publicIp || '').trim();
+          const pubPort = Number(msg.publicPort) || 0;
+          const locIp = String(msg.localIp || '').trim();
+          const locPort = Number(msg.localUdpPort) || 0;
+          if (!pubIp || pubPort <= 0 || pubPort > 65535) return;
+
+          const updated = rooms.updatePeerUdpEndpoint(room.hash, session.peerId, pubIp, pubPort, locIp, locPort);
+          if (updated && updated.changed) {
+            log(`STUN/WS endpoint for room ${room.code} peer #${session.peerId} -> ${pubIp}:${pubPort}`);
+            rooms.broadcastRoom(room, {
+              type: 'peer_endpoints',
+              peers: [...room.peers.values()].map((p) => rooms.serializePeer(p)),
+            });
+          }
           break;
         }
 
@@ -349,19 +409,27 @@ export function createHwightServer(options = {}) {
         });
       });
 
-      await new Promise((resolve, reject) => {
-        udpSocket.once('error', reject);
-        udpSocket.bind(udpPort, host, () => {
-          udpSocket.off('error', reject);
-          resolve();
+      try {
+        await new Promise((resolve, reject) => {
+          udpSocket.once('error', reject);
+          udpSocket.bind(udpPort, host, () => {
+            udpSocket.off('error', reject);
+            resolve();
+          });
         });
-      });
+        udpAvailable = true;
+      } catch (err) {
+        udpAvailable = false;
+        log(`UDP bind skipped (${err.message}); WSS Binary Relay remains fully active.`);
+      }
 
       const actualHttp = httpServer.address();
-      const actualUdp = udpSocket.address();
-      log(`HTTP/WS Coordination listening on ws://${host}:${actualHttp.port}/ws`);
-      log(`UDP NAT-Discovery & Relay listening on udp://${host}:${actualUdp.port}`);
-      return { httpPort: actualHttp.port, udpPort: actualUdp.port };
+      const actualUdpPort = udpAvailable ? udpSocket.address().port : advertisedUdpPort;
+      log(`HTTP/WS Coordination & Binary Relay listening on ws://${host}:${actualHttp.port}/ws`);
+      if (udpAvailable) {
+        log(`UDP NAT-Discovery & Relay listening on udp://${host}:${actualUdpPort}`);
+      }
+      return { httpPort: actualHttp.port, udpPort: actualUdpPort };
     },
     async stop() {
       clearInterval(reaperInterval);
@@ -372,7 +440,7 @@ export function createHwightServer(options = {}) {
       }
       await Promise.all([
         new Promise((resolve) => httpServer.close(() => resolve())),
-        new Promise((resolve) => udpSocket.close(() => resolve())),
+        udpAvailable ? new Promise((resolve) => udpSocket.close(() => resolve())) : Promise.resolve(),
       ]);
     },
   };

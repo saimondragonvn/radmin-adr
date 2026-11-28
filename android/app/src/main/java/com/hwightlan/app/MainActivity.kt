@@ -58,7 +58,8 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPlayer = prefs.getString(KEY_PLAYER, "SteveVN") ?: "SteveVN"
-        val savedServer = prefs.getString(KEY_SERVER, "ws://192.168.1.100:8080/ws") ?: "ws://192.168.1.100:8080/ws"
+        val savedServer = prefs.getString(KEY_SERVER, com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL)
+            ?: com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL
         val savedUdpPort = prefs.getInt(KEY_UDP_PORT, 41820)
 
         setContent {

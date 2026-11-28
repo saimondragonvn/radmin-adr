@@ -37,6 +37,12 @@ export class WsConnection extends EventEmitter {
     this._writeFrame(0x01, payload);
   }
 
+  sendBinary(buffer) {
+    if (this.closed || !this.socket.writable) return;
+    const payload = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+    this._writeFrame(0x02, payload);
+  }
+
   ping(payload = Buffer.alloc(0)) {
     if (this.closed || !this.socket.writable) return;
     this._writeFrame(0x09, payload);
@@ -83,8 +89,8 @@ export class WsConnection extends EventEmitter {
   _onData(chunk) {
     this._buffer = this._buffer.length === 0 ? chunk : Buffer.concat([this._buffer, chunk]);
 
-    // Protect server against oversized frames (64 KB signaling limit)
-    if (this._buffer.length > 65536) {
+    // Protect server against oversized frames (128 KB limit for signaling + tunneled IPv4)
+    if (this._buffer.length > 131072) {
       this.close(1009, 'Message too large');
       return;
     }

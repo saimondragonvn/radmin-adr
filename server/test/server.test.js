@@ -180,6 +180,49 @@ test('HwightLAN Server: Room creation, IP allocation, password check, UDP NAT re
     assert.equal(discInfo.service, 'HwightLAN');
     assert.equal(discInfo.httpPort, httpPort);
     assert.equal(discInfo.udpPort, udpPort);
+
+    // 9. STUN-discovered NAT endpoint update over WebSocket
+    const stunBroadcastPromise = waitForMessage(clientWs, (m) => m.type === 'peer_endpoints');
+    hostWs.send(JSON.stringify({
+      type: 'update_endpoint',
+      publicIp: '113.160.10.25',
+      publicPort: 51234,
+      localIp: '192.168.1.50',
+      localUdpPort: 51234,
+    }));
+    const stunUpdate = await stunBroadcastPromise;
+    const updatedHost = stunUpdate.peers.find((p) => p.peerId === 1);
+    assert.equal(updatedHost.publicIp, '113.160.10.25');
+    assert.equal(updatedHost.publicPort, 51234);
+
+    // 10. Tier-3 Binary WebSocket Relay (works over HTTPS port 443 with zero UDP ports!)
+    const wsBinaryRecvPromise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('WS binary relay timeout')), 3000);
+      const handler = async (ev) => {
+        if (typeof ev.data === 'string') return;
+        clearTimeout(timer);
+        hostWs.removeEventListener('message', handler);
+        const ab = ev.data instanceof Blob ? await ev.data.arrayBuffer() : ev.data;
+        resolve(parseWirePacket(Buffer.from(ab)));
+      };
+      hostWs.addEventListener('message', handler);
+    });
+    const wsRelayPayload = Buffer.from('AES_GCM_MINECRAFT_VIA_WSS_443');
+    clientWs.send(
+      encodeWirePacket({
+        type: PacketType.DATA_RELAY,
+        flags: 1,
+        roomHash,
+        srcPeerId: 2,
+        dstPeerId: 1,
+        payload: wsRelayPayload,
+      }),
+    );
+    const wsRelayed = await wsBinaryRecvPromise;
+    assert.equal(wsRelayed.type, PacketType.DATA_RELAY);
+    assert.equal(wsRelayed.srcPeerId, 2);
+    assert.equal(wsRelayed.dstPeerId, 1);
+    assert.deepEqual(wsRelayed.payload, wsRelayPayload);
   } finally {
     hostWs.close();
     clientWs.close();

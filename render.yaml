@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: hwightlan-server
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: ""
+    startCommand: node src/index.js
+    healthCheckPath: /health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: MAX_PEERS_PER_ROOM
+        value: "16"
+      - key: PEER_TIMEOUT_MS
+        value: "45000"
