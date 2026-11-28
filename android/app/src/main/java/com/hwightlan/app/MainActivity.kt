@@ -58,8 +58,19 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedPlayer = prefs.getString(KEY_PLAYER, "SteveVN") ?: "SteveVN"
-        val savedServer = prefs.getString(KEY_SERVER, com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL)
+        val rawSavedServer = prefs.getString(KEY_SERVER, com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL)
             ?: com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL
+        val savedServer = if (
+            rawSavedServer.contains("trycloudflare.com", ignoreCase = true) ||
+            rawSavedServer.contains("192.168.1.100") ||
+            rawSavedServer.isBlank()
+        ) {
+            val upgraded = com.hwightlan.app.network.ServerAutoDiscovery.DEFAULT_PUBLIC_WS_URL
+            prefs.edit().putString(KEY_SERVER, upgraded).apply()
+            upgraded
+        } else {
+            rawSavedServer
+        }
         val savedUdpPort = prefs.getInt(KEY_UDP_PORT, 41820)
 
         setContent {

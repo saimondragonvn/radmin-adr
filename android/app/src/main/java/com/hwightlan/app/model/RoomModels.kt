@@ -65,7 +65,7 @@ data class VpnUiState(
     val isHost: Boolean = false,
     val roomCode: String = "",
     val roomName: String = "",
-    val serverUrl: String = "ws://192.168.1.100:8080/ws",
+    val serverUrl: String = "wss://hwightlan-server.giahoai.workers.dev/ws",
     val udpPort: Int = 41820,
     val myPeerId: Int = 0,
     val myVirtualIp: String = "",

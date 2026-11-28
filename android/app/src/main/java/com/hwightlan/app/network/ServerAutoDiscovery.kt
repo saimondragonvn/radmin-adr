@@ -45,11 +45,11 @@ data class AutoDiscoveryResult(
  */
 object ServerAutoDiscovery {
 
-    const val DEFAULT_PUBLIC_WS_URL = "wss://contractors-boston-weblog-maritime.trycloudflare.com/ws"
+    const val DEFAULT_PUBLIC_WS_URL = "wss://hwightlan-server.giahoai.workers.dev/ws"
 
     private val probeClient = OkHttpClient.Builder()
-        .connectTimeout(3000, TimeUnit.MILLISECONDS)
-        .readTimeout(3000, TimeUnit.MILLISECONDS)
+        .connectTimeout(5000, TimeUnit.MILLISECONDS)
+        .readTimeout(5000, TimeUnit.MILLISECONDS)
         .build()
 
     suspend fun resolveBestServer(
@@ -57,7 +57,9 @@ object ServerAutoDiscovery {
         savedWsUrl: String,
         savedUdpPort: Int
     ): AutoDiscoveryResult = coroutineScope {
-        val normalizedSaved = if (savedWsUrl.isNotBlank()) ControlPlaneClient.normalizeWsUrl(savedWsUrl) else ""
+        val rawNormalized = if (savedWsUrl.isNotBlank()) ControlPlaneClient.normalizeWsUrl(savedWsUrl) else ""
+        val isDeprecatedTunnel = rawNormalized.contains("trycloudflare.com", ignoreCase = true)
+        val normalizedSaved = if (isDeprecatedTunnel) "" else rawNormalized
 
         val lanDeferred = async(Dispatchers.IO) {
             discoverLanServers(context, udpPort = savedUdpPort.takeIf { it in 1..65535 } ?: 41820)
@@ -67,7 +69,7 @@ object ServerAutoDiscovery {
         }
         val publicDeferred = async(Dispatchers.IO) {
             if (DEFAULT_PUBLIC_WS_URL.isNotBlank() && DEFAULT_PUBLIC_WS_URL != normalizedSaved) {
-                probeHttpHealth(DEFAULT_PUBLIC_WS_URL, 41820, overrideLabel = "Cloud Public (4G/Wi-Fi khác)")
+                probeHttpHealth(DEFAULT_PUBLIC_WS_URL, 41820, overrideLabel = "Cloudflare Edge (24/7)")
             } else {
                 null
             }
@@ -78,9 +80,9 @@ object ServerAutoDiscovery {
         val healthyPublic = publicDeferred.await()
 
         val merged = LinkedHashMap<String, DiscoveredServer>()
-        if (healthySaved != null) merged[healthySaved.wsUrl] = healthySaved
-        if (healthyPublic != null && !merged.containsKey(healthyPublic.wsUrl)) {
-            merged[healthyPublic.wsUrl] = healthyPublic
+        if (healthyPublic != null) merged[healthyPublic.wsUrl] = healthyPublic
+        if (healthySaved != null && !merged.containsKey(healthySaved.wsUrl)) {
+            merged[healthySaved.wsUrl] = healthySaved
         }
         for (srv in lanServers) {
             if (!merged.containsKey(srv.wsUrl)) merged[srv.wsUrl] = srv
@@ -89,26 +91,27 @@ object ServerAutoDiscovery {
 
         val savedIsPrivateLan = isPrivateIpv4Host(ControlPlaneClient.extractHostFromWsUrl(normalizedSaved))
 
-        // Selection priority for true cross-network Co-op (Neighbor Wi-Fi / 4G / 5G):
-        // 1) If user has a healthy Public Cloud/VPS URL saved -> ALWAYS keep it so remote friends meet in same room!
-        // 2) If on Home Wi-Fi with local LAN Server live -> use local LAN (same backend when Cloudflare tunnel runs)
-        // 3) If on Neighbor Wi-Fi or 4G/5G (no LAN server, stale 192.168.x.x fails) -> auto-switch to live Public Cloud WSS!
+        // Selection priority for guaranteed Cross-Network Co-op (Home Wi-Fi <-> Neighbor Wi-Fi / 4G / 5G):
+        // 1) If user has a healthy custom Public VPS/Cloudflare URL saved -> keep it!
+        // 2) Permanent Cloudflare Edge (hwightlan-server.giahoai.workers.dev) -> ALWAYS preferred so
+        //    Home Wi-Fi and Neighbor Wi-Fi / 4G players ALWAYS meet on the exact same server!
+        // 3) Local LAN PC server -> offline/fallback option when Internet is unavailable!
         val chosen = when {
             healthySaved != null && !savedIsPrivateLan -> healthySaved
-            lanServers.isNotEmpty() -> lanServers.first()
             healthyPublic != null -> healthyPublic
+            lanServers.isNotEmpty() -> lanServers.first()
             healthySaved != null -> healthySaved
             else -> null
         }
 
-        val switched = chosen != null && chosen.wsUrl != normalizedSaved
+        val switched = chosen != null && chosen.wsUrl != rawNormalized
         val status = when {
             chosen != null && switched ->
-                "Tự động chuyển sang ${chosen.sourceLabel}: ${chosen.hostIp} (${chosen.latencyMs}ms)"
+                "Tự động kết nối ${chosen.sourceLabel}: ${chosen.hostIp} (${chosen.latencyMs}ms)"
             chosen != null ->
-                "Kết nối sẵn sàng (${chosen.sourceLabel}): ${chosen.hostIp} (${chosen.latencyMs}ms)"
+                "Sẵn sàng (${chosen.sourceLabel}): ${chosen.hostIp} (${chosen.latencyMs}ms)"
             else ->
-                "Không liên lạc được Server — kiểm tra mạng Internet hoặc nhập địa chỉ Server Public (wss://...)"
+                "Không liên lạc được Server — kiểm tra kết nối Internet (Wi-Fi/4G)"
         }
 
         AutoDiscoveryResult(

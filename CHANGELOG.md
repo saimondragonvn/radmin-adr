@@ -2,6 +2,17 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.0] — 2026-11-28 21:23:36
+- **Release**: `v1.4.0 — Gan-cung-server-vinh-vien-cloudflare-workers (2026-11-28)`
+- **Level / Type**: `MINOR` / `feat` (from `v1.3.0`)
+- **Summary**: Gan cung Server vinh vien Cloudflare Workers hwightlan-server.giahoai.workers.dev vao APK choi khac mang 24/7
+- **Diff Stat**: `4 files changed, 35 insertions(+), 21 deletions(-)`
+- **Key Files**:
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/MainActivity.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/model/RoomModels.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/ServerAutoDiscovery.kt` (modified)
+
 ## [v1.3.0] — 2026-11-28 21:14:21
 - **Release**: `v1.3.0 — Them-cloudflare-workers-sqlite-durable-object-server (2026-11-28)`
 - **Level / Type**: `MINOR` / `feat` (from `v1.2.0`)
