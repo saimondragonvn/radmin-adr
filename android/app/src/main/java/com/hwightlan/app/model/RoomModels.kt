@@ -18,6 +18,8 @@ enum class ConnectionState {
 
 enum class TransportMode(val label: String) {
     DIRECT("P2P Trực tiếp"),
+    DIRECT_V6("P2P IPv6"),
+    DIRECT_V4("P2P IPv4"),
     RELAY("UDP Relay"),
     RELAY_WSS("WSS Relay 443"),
     CONNECTING("Đang kết nối...")

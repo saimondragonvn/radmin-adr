@@ -12,6 +12,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
@@ -52,6 +53,7 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
     private var tunnelEngine: TunnelEngine? = null
     private var hostLanSniffer: HostLanMulticastSniffer? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLowLatencyLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     private var serverWsUrl: String = ""
@@ -460,6 +462,21 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
             }
         } catch (_: Exception) {
         }
+        // Disable Android 802.11 Wi-Fi Power-Save DTIM sleep (eliminates 300-500ms ping spikes!)
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLowLatencyLock = wm?.createWifiLock(lockMode, "HwightLAN::LowLatencyGaming")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+        }
     }
 
     private fun releaseWakeLock() {
@@ -468,6 +485,11 @@ class HwightVpnService : VpnService(), ControlPlaneListener {
         } catch (_: Exception) {
         }
         wakeLock = null
+        try {
+            if (wifiLowLatencyLock?.isHeld == true) wifiLowLatencyLock?.release()
+        } catch (_: Exception) {
+        }
+        wifiLowLatencyLock = null
     }
 
     private fun teardownSession(error: String?, keepForeground: Boolean = false) {

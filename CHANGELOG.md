@@ -2,6 +2,18 @@
 
 All notable changes to this project are automatically versioned and security-verified by **GitHub Vault Guard**.
 
+## [v1.4.2] — 2026-11-28 21:45:41
+- **Release**: `v1.4.2 — Toi-uu-chong-nhay-ping-300-500ms (2026-11-28)`
+- **Level / Type**: `PATCH` / `perf` (from `v1.4.1`)
+- **Summary**: Toi uu chong nhay Ping 300-500ms: khoa WIFI_MODE_FULL_LOW_LATENCY, luong uu tien URGENT_DISPLAY (-8), WMM QoS DSCP-EF va Ping 1s tuc thi
+- **Diff Stat**: `5 files changed, 119 insertions(+), 65 deletions(-)`
+- **Key Files**:
+- ~ `android/app/build.gradle.kts` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/model/RoomModels.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/network/TunnelEngine.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/service/HwightVpnService.kt` (modified)
+- ~ `android/app/src/main/java/com/hwightlan/app/ui/screens/RoomScreen.kt` (modified)
+
 ## [v1.4.1] — 2026-11-28 21:35:18
 - **Release**: `v1.4.1 — Nang-cap-turbo-p2p-engine-dual-stack (2026-11-28)`
 - **Level / Type**: `PATCH` / `perf` (from `v1.4.0`)

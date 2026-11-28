@@ -433,7 +433,7 @@ private fun MetricCopyChip(
 @Composable
 private fun PeerRowItem(peer: PeerInfo, onCopyIp: () -> Unit) {
     val badgeColor = when (peer.transportMode) {
-        TransportMode.DIRECT -> HwightColors.AccentEmerald
+        TransportMode.DIRECT, TransportMode.DIRECT_V6, TransportMode.DIRECT_V4 -> HwightColors.AccentEmerald
         TransportMode.RELAY -> HwightColors.AccentAmber
         TransportMode.RELAY_WSS -> HwightColors.AccentCyan
         TransportMode.CONNECTING -> HwightColors.TextSecondary
